@@ -1239,14 +1239,28 @@ if(req.method==='DELETE'){if(c){let h=await tgApi(c.token,'getWebhookInfo');if(h
 return fail('方法不支持',405)
 }catch(e){return fail(e.message.startsWith('Telegram')?e.message:'机器人配置失败，请检查服务器配置',502)}}
 function tgPrompt(c){return (c==='US'?'🇺🇸 美国联邦':'🇩🇪 德国')+'工作日\n请输入 起始日期 工作日数\n例如：2026-11-06 30\n也可输入：今天 10\n默认不计入起始日；若需计入，末尾加“计入”。'+(c==='US'?'\n可选：DC（适用就职日）、EO（已登记的临时联邦休假）。':'')}
+const TG_PERCENT_BUTTONS={"inline_keyboard":[[{"text":"🔄 重新开始","callback_data":"pct:restart"},{"text":"⏹ 结束计算","callback_data":"pct:end"}]]};
+function tgPctInput(s,t){
+ const p=t.trim().split(/[\s×*]+/).filter(Boolean);
+ if(s.mode==='percent2'&&s.base){
+  if(p.length!==1)throw Error('当前基数已锁定，请只输入百分比；更换基数请点重新开始。');
+  const result=tgPercent(s.base,p[0]);
+  return {text:'📊 百分比计算结果\n基数：'+s.base+'\n百分比：'+p[0].replace(/[%％]$/,'')+'%\n\n✅ 计算结果：'+result+'\n\n直接输入新的百分比即可继续计算。',markup:TG_PERCENT_BUTTONS};
+ }
+ if(p.length!==1&&p.length!==2)throw Error('请输入一个基数，例如 10,000。');
+ const x=tgDecimal(p[0]),base=tgFormat(x.v,x.s);
+ const result=p.length===2?tgPercent(base,p[1]):null;
+ s.base=base;s.mode='percent2';
+ return {text:result===null?'✅ 已锁定基数：'+base+'\n\n请输入百分比，例如 2、2% 或 0.5。\n后续可连续输入新的百分比。':'📊 百分比计算结果\n基数：'+base+'\n百分比：'+p[1].replace(/[%％]$/,'')+'%\n\n✅ 计算结果：'+result+'\n\n直接输入新的百分比即可继续计算。',markup:TG_PERCENT_BUTTONS};
+}
 async function tgUpdate(env,c,u){let m=u.message,q=u.callback_query,chat=m?.chat||q?.message?.chat;if(chat?.type!=='private')return;let id=String(chat.id),row=await env.DB.prepare('SELECT data FROM mswq_tg_sessions WHERE chat_id=?').bind(id).first(),s=row?JSON.parse(row.data):{mode:'',region:'ALL'};
 let save=()=>env.DB.prepare('INSERT INTO mswq_tg_sessions(chat_id,data) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET data=excluded.data').bind(id,JSON.stringify(s)).run(),send=(text,markup=TG_MENU)=>tgApi(c.token,'sendMessage',{chat_id:id,text,reply_markup:markup});
-if(q){await tgApi(c.token,'answerCallbackQuery',{callback_query_id:q.id});let r=q.data?.slice(3);if(q.data?.startsWith('de:')&&Object.hasOwn(TG_REG,r)&&s.mode==='de'){s.region=r;await save();await send('已选择：'+TG_REG[r]+'\n\n'+tgPrompt('DE'))}return}
-let t=(m?.text||'').trim();if(!t)return;if(/^\/(start|menu|cancel)(?:@\w+)?(?:\s|$)/.test(t)){s.mode='';delete s.base;await save();return send('👋 欢迎使用智能计算助手！\n请选择下方功能。日期按纽约或柏林当地时间计算。')}
-let i=TG_LABELS.indexOf(t);if(i>=0){s.mode=['salary','percent','us','de','holiday'][i];delete s.base;await save();if(i===0)return send('💰 工资计算器\n请输入金额，例如 10,000\n公式：金额 × 0.9 × 0.04 + 1,500');if(i===1)return send('📊 百分比计算器\n请输入 基数 百分比\n例如：2,285,245.8224 2%\n也可分两次输入。');if(i===2)return send(tgPrompt('US'));if(i===3){let a=Object.entries(TG_REG),rows=[];for(let j=0;j<a.length;j+=2)rows.push(a.slice(j,j+2).map(([k,v])=>({text:v,callback_data:'de:'+k})));return send('请选择德国适用地区：',{inline_keyboard:rows})}return send('📅 最近节假日提醒\n\n'+tgUpcoming('US','ALL')+'\n\n'+tgUpcoming('DE',s.region||'ALL'))}
+if(q){await tgApi(c.token,'answerCallbackQuery',{callback_query_id:q.id});if(['pct:restart','pct:end'].includes(q.data)){if(!['percent','percent2'].includes(s.mode))return;delete s.base;s.mode=q.data==='pct:restart'?'percent':'';await save();return send(q.data==='pct:restart'?'🔄 已重新开始，请输入新的基数，例如 10,000。':'⏹ 已结束百分比计算。请选择下方功能。',q.data==='pct:restart'?TG_PERCENT_BUTTONS:TG_MENU)}let r=q.data?.slice(3);if(q.data?.startsWith('de:')&&Object.hasOwn(TG_REG,r)&&s.mode==='de'){s.region=r;await save();await send('已选择：'+TG_REG[r]+'\n\n'+tgPrompt('DE'))}return}
+let t=(m?.text||'').trim();if(!t)return;if(/^\/(start|menu|cancel)(?:@\w+)?(?:\s|$)/.test(t)){s.mode='';if(/^\/cancel(?:@\w+)?(?:\s|$)/.test(t))delete s.base;await save();return send('👋 欢迎使用智能计算助手！\n请选择下方功能。日期按纽约或柏林当地时间计算。')}
+let i=TG_LABELS.indexOf(t);if(i>=0){s.mode=['salary',s.base?'percent2':'percent','us','de','holiday'][i];await save();if(i===0)return send('💰 工资计算器\n请输入金额，例如 10,000\n公式：金额 × 0.9 × 0.04 + 1,500');if(i===1)return send(s.base?'📊 当前锁定基数：'+s.base+'\n请输入百分比，例如 2 或 2%。':'📊 百分比计算器\n请输入基数，例如 10,000。',TG_PERCENT_BUTTONS);if(i===2)return send(tgPrompt('US'));if(i===3){let a=Object.entries(TG_REG),rows=[];for(let j=0;j<a.length;j+=2)rows.push(a.slice(j,j+2).map(([k,v])=>({text:v,callback_data:'de:'+k})));return send('请选择德国适用地区：',{inline_keyboard:rows})}return send('📅 最近节假日提醒\n\n'+tgUpcoming('US','ALL')+'\n\n'+tgUpcoming('DE',s.region||'ALL'))}
 try{if(s.mode==='salary')return send('💰 工资计算结果\n计算结果：'+tgSalary(t)+'\n\n可继续输入金额。');
-if(['percent','percent2'].includes(s.mode)){let p=t.split(/[\s×*]+/).filter(Boolean);if(s.mode==='percent'&&p.length===1){tgDecimal(p[0]);s.base=p[0];s.mode='percent2';await save();return send('请输入百分比，例如 2 或 2%。')}if(s.mode==='percent2'&&p.length===1)p=[s.base,p[0]];if(p.length!==2)throw Error('请输入 基数 百分比，例如 10000 2%');let result=tgPercent(...p);s.mode='percent';delete s.base;await save();return send('📊 百分比计算结果\n基数：'+p[0]+'\n百分比：'+p[1].replace(/[%％]$/,'')+'%\n计算结果：'+result)}
+if(['percent','percent2'].includes(s.mode)){let r=tgPctInput(s,t);await save();return send(r.text,r.markup)}
 if(['us','de'].includes(s.mode)){let p=t.split(/\s+/),country=s.mode.toUpperCase();if(p.length<2||!/^\d+$/.test(p[1])||p.slice(2).some(x=>!['计入','不计入','DC','EO'].includes(x)))throw Error('请输入：2026-11-06 30（可选：计入）');let d=tgParse(p[0],country),inc=p.includes('计入'),r=tgWork(country,d,+p[1],inc,s.region||'ALL',p.slice(2));return send((country==='US'?'🇺🇸 美国联邦':'🇩🇪 德国 · '+TG_REG[s.region||'ALL'])+'工作日\n起始日期：'+tgShow(tgIso(d))+'\n工作日数：'+p[1]+'（'+(inc?'计入':'不计入')+'起始日）\n\n✅ 截止日期：'+tgShow(r.end)+'\n经过自然日：'+r.elapsed+'\n跳过周末：'+r.w+' 天\n额外跳过工作日假日：'+r.skip.length+' 天'+(r.skip.length?'\n'+r.skip.slice(0,15).join('\n'):'')+(r.skip.length>15?'\n…':''))}
-return send('请先点击下方功能按钮。')}catch(e){return send('⚠️ '+(e.message.startsWith('Telegram')?'发送失败，请稍后再试':e.message))}}
+return send('请先点击下方功能按钮。')}catch(e){return send('⚠️ '+(e.message.startsWith('Telegram')?'发送失败，请稍后再试':e.message),['percent','percent2'].includes(s.mode)?TG_PERCENT_BUTTONS:TG_MENU)}}
 async function tgWebhook(req,env){if(req.method!=='POST')return new Response('Not found',{status:404});let secret=req.headers.get('X-Telegram-Bot-Api-Secret-Token');if(!secret||secret.length>256)return new Response('Unauthorized',{status:401});try{let c=await tgOpen(env);if(!c||!await sameSecret(secret,c.secret))return new Response('Unauthorized',{status:401});let u=await parse(req,100000);await tgUpdate(env,c,u);return new Response('OK')}catch{return new Response('Retry',{status:500})}}
 
