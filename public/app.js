@@ -481,7 +481,7 @@ async function loadAdmin(){
  S.items=data.items;S.settings=settings.settings;applyCustomTypes(S.settings);
 }
 function sideNav(){
- const links=[['dashboard','◫','总览'],['library','☰','内容管理'],['categories','☷','分类管理'],['bookmarks','▣','网址收藏'],['profile','◈','个人名片'],['html-files','▣','HTML 文件管理'],['icons','▧','图标管理'],['ip-access','⛨','IP 访问限制'],['assets','▤','文件素材'],['settings','⚙','前台设置'],['import','⇧','导入与备份'],['legacy','▦','原版流程编辑器'],['legacy-docx','▣','DOCX 模板后台']];
+ const links=[['dashboard','◫','总览'],['library','☰','内容管理'],['categories','☷','分类管理'],['bookmarks','▣','网址收藏'],['profile','◈','个人名片'],['html-files','▣','HTML 文件管理'],['icons','▧','图标管理'],['ip-access','⛨','IP 访问限制'],['assets','▤','文件素材'],['settings','⚙','前台设置'],['import','⇧','导入与备份'],['legacy','▦','原版流程编辑器'],['legacy-docx','▣','DOCX 模板后台'],['telegram-bot','✈','Telegram 机器人']];
  return '<aside class="admin-sidebar"><div class="admin-side-header"><div class="brand">MS<em>WQ</em></div><div class="muted tiny">统一内容管理系统</div></div><nav class="admin-side-menu">'+links.map(x=>'<button class="admin-nav '+(S.tab===x[0]||S.tab==='editor'&&S.returnTab===x[0]?'active':'')+'" data-action="tab" data-id="'+x[0]+'">'+x[1]+' '+x[2]+'</button>').join('')+'</nav><div class="admin-side-foot"><div>Google 双重验证 · 已登录</div><div class="flex" style="margin-top:12px;gap:12px"><a href="/" target="_blank">打开前台 ↗</a><button class="btn sm" data-action="admin-logout">退出登录</button></div></div></aside>';
 }
 const adminPanelCache=new Map();
@@ -493,7 +493,7 @@ function discardAdminPanelCache(kind){
  else adminPanelCache.clear();
 }
 function adminRender(){
- const heading={dashboard:'后台总览',library:'内容管理',categories:'分类管理',bookmarks:'网址收藏管理',profile:'个人名片管理',editor:'内容编辑','html-files':'HTML 文件管理',icons:'图标管理','ip-access':'IP 访问限制',assets:'素材与文件管理',settings:'公开首页设置',import:'导入 / 导出',legacy:'原版流程编辑器','legacy-docx':'DOCX 模板后台'}[S.tab]||'管理后台';
+ const heading={dashboard:'后台总览',library:'内容管理',categories:'分类管理',bookmarks:'网址收藏管理',profile:'个人名片管理',editor:'内容编辑','html-files':'HTML 文件管理',icons:'图标管理','ip-access':'IP 访问限制',assets:'素材与文件管理',settings:'公开首页设置',import:'导入 / 导出',legacy:'原版流程编辑器','legacy-docx':'DOCX 模板后台','telegram-bot':'Telegram 机器人'}[S.tab]||'管理后台';
  const summary={dashboard:'统一管理流程、剧本、页面与文档入口',library:'草稿不会被公开，点击发布后用户即可查看',categories:'全部分类都能重命名、拖动排序、隐藏、删除和恢复，不影响原有内容',bookmarks:'管理网址收藏列表并发布到前台',profile:'自由添加文字、链接、图片和视频',editor:'编辑完成后可以保存草稿或直接发布','html-files':'上传和管理 HTML 网页和完整工具包；支持预览、源文件与 ZIP 下载',icons:'独立图标库：不与文件素材重复、同步或互相删除','ip-access':'只有白名单 IP 可以访问前台网站及 HTML 工具',assets:'图片与文件保存在 MSWQ 独立文件存储',settings:'更改公开页面标题、描述、布局与公告',import:'兼容群剧本和个人流程原版 JSON 备份',legacy:'你上传的完整本地编辑器，可直接同步发布到 MSWQ','legacy-docx':'仅管理员可进入原 DOCX 模板管理功能'}[S.tab];
  const action=S.tab==='library'?'<button class="btn green" data-action="new-html-card">＋ 添加 HTML 卡片</button><button class="btn green" data-action="open-docx-create">＋ 添加 DOCX 入口</button><button class="btn primary" data-action="new-item">＋ 新建其他内容</button>':S.tab==='bookmarks'||S.tab==='profile'?'<button class="btn green" data-action="new-special" data-id="'+S.tab+'">＋ 新建'+(S.tab==='profile'?'个人名片':'网址收藏夹')+'</button>':S.tab==='editor'?'<button class="btn" data-action="tab" data-id="'+esc(S.returnTab||'library')+'">← 返回列表</button>':'<a href="/" target="_blank" class="btn sm">查看前台 ↗</a>';
  // Both large editors are mounted once and reused. Hiding an iframe
@@ -573,7 +573,12 @@ function adminRender(){
  root.innerHTML='<div class="admin-layout">'+sideNav()+'<main class="admin-main"><header class="admin-head"><div><h1>'+heading+'</h1><p>'+summary+'</p></div><div class="flex">'+action+'</div></header><div class="admin-content" id="adminPanel">'+adminPanel()+'</div></main></div>';
  root.querySelector('.admin-layout').dataset.activeTab=S.tab;
 }
+
+function tgPanel(){let s=S.tgStatus||{},desc=s.error?'状态查询失败：'+s.error:s.active?'已连接 · @'+s.username:s.configured?'已保存，Webhook 未连接':'尚未绑定机器人';return row('Telegram 计算助手','单独管理，不影响现有机器人。Token 仅在服务端加密保存。','<div class="notice">'+esc(desc)+'</div><div class="field" style="margin-top:18px"><label>机器人 Token</label><input id="tgToken" type="password" autocomplete="new-password" placeholder="粘贴 BotFather 提供的 Token"></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="tg-connect">保存并启用</button><button class="btn" data-action="tg-refresh">刷新状态</button>'+(s.configured?'<button class="btn" data-action="tg-stop">停用机器人</button>':'')+(s.active&&/^[A-Za-z0-9_]+$/.test(s.username||'')?'<a class="btn" target="_blank" rel="noopener" href="https://t.me/'+esc(s.username)+'">打开机器人 ↗</a>':'')+'</div>')+row('固定底部菜单','私聊发送 /start 即可使用','<div class="flex" style="flex-wrap:wrap"><span class="btn">💰 工资计算器</span><span class="btn">📊 百分比计算器</span><span class="btn">🇺🇸 美国工作日</span><span class="btn">🇩🇪 德国工作日</span><span class="btn">📅 节假日提醒</span></div><p class="muted small">自动使用纽约 / 柏林日期；德国支持全国及州级假日。仅管理员可配置。</p>')}
+async function tgLoad(){try{S.tgStatus=await api('/api/admin/telegram-calculator')}catch(e){S.tgStatus={error:e.message}}}
+
 function adminPanel(){
+ if(S.tab==='telegram-bot')return tgPanel();
  if(S.tab==='dashboard'){
   const published=S.items.filter(x=>x.status==='published').length;
   const draft=S.items.length-published;
@@ -1171,12 +1176,16 @@ case 'retry-bookmarks':{
   await saveSubgroups(all,'子分组顺序已保存');break;
  }
  case 'move-content':await reorderContent(id,null,Number(el.dataset.dir));break;
+ case 'tg-connect':{const token=$('#tgToken')?.value.trim();if(!token)return toast('请输入 Token');el.disabled=true;try{S.tgStatus=await api('/api/admin/telegram-calculator',{method:'POST',...jsonBody({token})});adminRender();toast('机器人已启用')}finally{el.disabled=false}break;}
+ case 'tg-refresh':await tgLoad();adminRender();break;
+ case 'tg-stop':if(confirm('停用机器人并清除计算会话？')){S.tgStatus=await api('/api/admin/telegram-calculator',{method:'DELETE'});adminRender();toast('已停用')}break;
  case 'tab':{
   S.tab=id;S.edit=null;
   if(location.pathname==='/admin')history.replaceState(null,'',id==='dashboard'?'/admin':'/admin?tab='+encodeURIComponent(id));
   if(['assets','html-files'].includes(id))await loadAssets();
   if(id==='icons')await loadIcons();
   if(id==='ip-access')await loadIpAccess();
+  if(id==='telegram-bot')await tgLoad();
   adminRender();break;
  }
  case 'go-html-upload':closeModal();S.tab='html-files';await loadAssets();history.replaceState(null,'','/admin?tab=html-files');adminRender();break;

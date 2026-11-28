@@ -87,7 +87,7 @@ async function* mswqZipEntries(entries){
 }
 async function mswqBackupDB(db){
  const info=await db.prepare(
-  "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index','trigger','view') AND name NOT LIKE 'sqlite_%' AND name <> '_cf_KV' ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name"
+  "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index','trigger','view') AND name NOT LIKE 'sqlite_%' AND name <> '_cf_KV' AND name NOT IN ('mswq_tg_config','mswq_tg_sessions') ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name"
  ).all();
  const definitions=info.results||[];
  const tables=definitions.filter(row=>row.type==='table');

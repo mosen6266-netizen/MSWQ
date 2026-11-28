@@ -536,6 +536,7 @@ async function handleAdminThumbnail(env,req,kind,id){
 
 async function handler(req,env){
  const url=new URL(req.url),p=url.pathname,method=req.method;
+ if(p===TG_HOOK)return tgWebhook(req,env);
  // Admin APIs remain reachable so administrators can safely change access IPs.
  if(protectedPublicPath(p)){
   const ip=normalizedClientIP(req.headers.get('cf-connecting-ip'));
@@ -768,6 +769,7 @@ async function handler(req,env){
 
  if(method==='GET'&&p==='/api/admin/backup/export')return mswqFullBackupResponse(env);
  if(method==='GET'&&p==='/api/admin/backup/inventory')return mswqBackupInventoryResponse(env);
+ if(p==='/api/admin/telegram-calculator')return tgAdmin(req,env);
  if(method==='GET'&&p==='/api/admin/me')return out({ok:true,admin:true,twoFactor:true});
  if(method==='POST'&&p==='/api/admin/logout')return out({ok:true},200,{'set-cookie':'mswq_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});
  if(method==='POST'&&p==='/api/admin/types'){
@@ -1197,3 +1199,54 @@ export default {async fetch(req,env){
   return fail('服务端处理失败，请稍后重试',500);
  }
 }};
+
+
+/* MSWQ calculator bot; separate tables, authenticated configuration, private chats only. */
+const TG_LABELS=['💰 工资计算器','📊 百分比计算器','🇺🇸 美国工作日','🇩🇪 德国工作日','📅 节假日提醒'];
+const TG_MENU={keyboard:[[TG_LABELS[0],TG_LABELS[1]],[TG_LABELS[2],TG_LABELS[3]],[TG_LABELS[4]]],resize_keyboard:true,is_persistent:true,one_time_keyboard:false};
+const TG_REG={ALL:'全国通用',BW:'巴登-符腾堡',BY:'巴伐利亚',BE:'柏林',BB:'勃兰登堡',HB:'不来梅',HH:'汉堡',HE:'黑森',MV:'梅克伦堡-前波美拉尼亚',NI:'下萨克森',NW:'北莱茵-威斯特法伦',RP:'莱茵兰-普法尔茨',SL:'萨尔',SN:'萨克森',ST:'萨克森-安哈尔特',SH:'石勒苏益格-荷尔斯泰因',TH:'图林根',BYM:'巴伐利亚（圣母升天节地区）',BYA:'奥格斯堡市',SNC:'萨克森（基督圣体节地区）',THC:'图林根（基督圣体节地区）'};
+const TG_DAY=86400000,tgDate=(y,m,d)=>new Date(Date.UTC(y,m-1,d)),tgIso=d=>d.toISOString().slice(0,10),tgAdd=(d,n)=>new Date(+d+n*TG_DAY),tgWd=d=>d.getUTCDay();
+const tgNth=(y,m,w,n)=>{let d=tgDate(y,m,1);return tgAdd(d,(w-tgWd(d)+7)%7+7*(n-1))};
+const tgLast=(y,m,w)=>{let d=tgDate(y,m+1,0);return tgAdd(d,-((tgWd(d)-w+7)%7))};
+const tgShow=s=>s+'（星期'+'日一二三四五六'[tgWd(new Date(s+'T00:00:00Z'))]+'）';
+function tgEaster(y){let a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451),q=h+l-7*m+114;return tgDate(y,Math.floor(q/31),q%31+1)}
+function tgHolidays(c,y,r='ALL',flags=[]){let a=[];let put=(d,n,actual=d)=>a.push({date:tgIso(d),name:n,actual:tgIso(actual)}),fixed=(m,d,n)=>{let x=tgDate(y,m,d);put(c==='US'?tgAdd(x,tgWd(x)===6?-1:tgWd(x)===0?1:0):x,n,x)};
+if(c==='US'){fixed(1,1,'元旦');put(tgNth(y,1,1,3),'马丁·路德·金纪念日');put(tgNth(y,2,1,3),'华盛顿诞辰（总统日）');put(tgLast(y,5,1),'阵亡将士纪念日');fixed(6,19,'六月节');fixed(7,4,'独立日');put(tgNth(y,9,1,1),'劳动节');put(tgNth(y,10,1,2),'哥伦布日');fixed(11,11,'退伍军人节');put(tgNth(y,11,4,4),'感恩节');fixed(12,25,'圣诞节');if(flags.includes('DC')&&y%4===1){let d=tgDate(y,1,20);put(tgWd(d)===0?tgAdd(d,1):d,'总统就职日（适用华盛顿地区联邦雇员）',d)}if(flags.includes('EO')&&y===2025){put(tgDate(y,1,9),'联邦行政机关临时休假');put(tgDate(y,12,24),'联邦行政机关临时休假');put(tgDate(y,12,26),'联邦行政机关临时休假')}}
+else{let z=r==='ALL'?r:r.slice(0,2),e=tgEaster(y);fixed(1,1,'元旦');put(tgAdd(e,-2),'耶稣受难日');put(tgAdd(e,1),'复活节星期一');fixed(5,1,'劳动节');put(tgAdd(e,39),'耶稣升天节');put(tgAdd(e,50),'圣灵降临节星期一');fixed(10,3,'德国统一日');fixed(12,25,'圣诞节');fixed(12,26,'圣诞节第二日');if(['BW','BY','ST'].includes(z))fixed(1,6,'主显节');if(['BE','MV'].includes(z))fixed(3,8,'国际妇女节');if(z==='BB'){put(e,'复活节星期日');put(tgAdd(e,49),'圣灵降临节星期日')}if(['BW','BY','HE','NW','RP','SL'].includes(z)||['SNC','THC'].includes(r))put(tgAdd(e,60),'基督圣体节');if(z==='SL'||['BYM','BYA'].includes(r))fixed(8,15,'圣母升天节');if(r==='BYA')fixed(8,8,'奥格斯堡和平节');if(z==='TH')fixed(9,20,'世界儿童日');if(['BB','HB','HH','MV','NI','SN','ST','SH','TH'].includes(z))fixed(10,31,'宗教改革纪念日');if(['BW','BY','NW','RP','SL'].includes(z))fixed(11,1,'诸圣节');if(z==='SN'){let d=tgDate(y,11,22);put(tgAdd(d,-((tgWd(d)-3+7)%7||7)),'忏悔祈祷日')}if(z==='BE'&&y===2025)fixed(5,8,'二战结束80周年纪念日（一次性）')}
+return a.sort((x,y)=>x.date.localeCompare(y.date))}
+function tgToday(c){let p=new Intl.DateTimeFormat('en-CA',{timeZone:c==='US'?'America/New_York':'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()),v=k=>+p.find(x=>x.type===k).value;return tgDate(v('year'),v('month'),v('day'))}
+function tgParse(s,c){if(s==='今天')return tgToday(c);let m=/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s);if(!m)throw Error('日期格式：2026-11-06');let d=tgDate(+m[1],+m[2],+m[3]);if(+m[1]<2025||+m[1]>2099||d.getUTCMonth()!==+m[2]-1||d.getUTCDate()!==+m[3])throw Error('请输入 2025–2099 年内有效日期');return d}
+function tgWork(c,start,n,inc,r,flags=[]){if(!Number.isInteger(n)||n<1||n>3660)throw Error('工作日数须为 1–3660 的整数');let d=inc?start:tgAdd(start,1),count=0,w=0,skip=[],cache=new Map();for(;;d=tgAdd(d,1)){let y=d.getUTCFullYear();if(y>2099)throw Error('结果超出 2099 年');if(!cache.has(y))cache.set(y,[...tgHolidays(c,y-1,r,flags),...tgHolidays(c,y,r,flags),...tgHolidays(c,y+1,r,flags)]);let h=cache.get(y).filter(x=>x.date===tgIso(d));if([0,6].includes(tgWd(d)))w++;else if(h.length)skip.push(tgIso(d)+' '+[...new Set(h.map(x=>x.name))].join('、'));else if(++count===n)return {end:tgIso(d),w,skip,elapsed:(+d-+start)/TG_DAY}}}
+function tgDecimal(s){if(!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(s)||s.length>45)throw Error('请输入有效数字，例如 10,000 或 2,285,245.8224');let [a,b='']=s.replace(/,/g,'').split('.');return {v:BigInt(a+b),s:b.length}}
+function tgFormat(v,s){let neg=v<0n?'-':'',a=(v<0n?-v:v).toString().padStart(s+1,'0'),b=s?a.slice(-s).replace(/0+$/,''):'';return neg+(s?a.slice(0,-s):a).replace(/\B(?=(\d{3})+(?!\d))/g,',')+(b?'.'+b:'')}
+function tgSalary(s){let x=tgDecimal(s);return tgFormat(x.v*36n+1500n*10n**BigInt(x.s+3),x.s+3)}
+function tgPercent(a,b){let x=tgDecimal(a),y=tgDecimal(b.replace(/[%％]$/,''));return tgFormat(x.v*y.v,x.s+y.s+2)}
+function tgUpcoming(c,r){let d=tgToday(c),y=d.getUTCFullYear();return (c==='US'?'🇺🇸 美国联邦（纽约）':'🇩🇪 德国 · '+TG_REG[r]+'（柏林）')+'\n当地日期：'+tgShow(tgIso(d))+'\n'+[...tgHolidays(c,y-1,r),...tgHolidays(c,y,r),...tgHolidays(c,y+1,r)].filter(x=>x.date>=tgIso(d)).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,3).map(h=>{let n=(+new Date(h.date+'T00:00:00Z')-+d)/TG_DAY;return '• '+h.name+'\n  '+tgShow(h.date)+' · '+(n===0?'今天':n+'天后')+(h.actual!==h.date?'（补休；法定日 '+h.actual+'）':'')}).join('\n')}
+async function tgApi(token,method,body={}){let r,j;try{r=await fetch('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});j=await r.json()}catch{throw Error('Telegram 网络请求失败')}if(!r.ok||!j.ok)throw Error('Telegram '+method+' 失败（'+r.status+'）');return j.result}
+async function tgTables(env){await env.DB.batch([env.DB.prepare('CREATE TABLE IF NOT EXISTS mswq_tg_config (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)'),env.DB.prepare('CREATE TABLE IF NOT EXISTS mswq_tg_sessions (chat_id TEXT PRIMARY KEY, data TEXT NOT NULL)')])}
+async function tgKey(env){if(!env.ADMIN_PASSWORD||!env.ADMIN_TOTP_SECRET)throw Error('后台加密密钥未配置');return crypto.subtle.importKey('raw',await digest('MSWQ-TG-v1\0'+env.ADMIN_PASSWORD+'\0'+env.ADMIN_TOTP_SECRET),'AES-GCM',false,['encrypt','decrypt'])}
+async function tgSeal(env,c){let iv=crypto.getRandomValues(new Uint8Array(12)),ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},await tgKey(env),enc(JSON.stringify(c)));return base64url(iv)+'.'+base64url(new Uint8Array(ct))}
+async function tgOpen(env){let row=await env.DB.prepare('SELECT data FROM mswq_tg_config WHERE id=1').first();if(!row)return null;let [iv,ct]=row.data.split('.');return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64url(iv)},await tgKey(env),fromBase64url(ct))))}
+const TG_HOOK='/api/telegram-calculator/webhook';
+async function tgAdmin(req,env){await tgTables(env);let c=await tgOpen(env);try{
+if(req.method==='GET'){if(!c)return out({ok:true,active:false});let h=await tgApi(c.token,'getWebhookInfo');return out({ok:true,active:h.url===c.url,username:c.username,botName:c.botName,pending:h.pending_update_count||0,configured:true})}
+if(req.method==='POST'){let b=await parse(req,2000),token=String(b.token||'').trim();if(!/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(token))return fail('Token 格式不正确');if(c&&c.token!==token)return fail('请先停用旧机器人，再绑定新 Token',409);
+let user=await tgApi(token,'getMe'),hook=await tgApi(token,'getWebhookInfo'),url=new URL(TG_HOOK,req.url).href;if(hook.url&&hook.url!==url)return fail('该机器人已绑定其他 Webhook，请使用新机器人，避免影响原服务',409);
+let next={token,url,secret:c?.secret||base64url(crypto.getRandomValues(new Uint8Array(32))),username:user.username,botName:user.first_name};let sealed=await tgSeal(env,next);await env.DB.prepare('INSERT INTO mswq_tg_config(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').bind(sealed).run();
+try{await tgApi(token,'setWebhook',{url,secret_token:next.secret,allowed_updates:['message','callback_query'],max_connections:1})}catch(e){if(c)await env.DB.prepare('UPDATE mswq_tg_config SET data=? WHERE id=1').bind(await tgSeal(env,c)).run();else await env.DB.prepare('DELETE FROM mswq_tg_config WHERE id=1').run();throw e}
+return out({ok:true,active:true,username:next.username,botName:next.botName,configured:true})}
+if(req.method==='DELETE'){if(c){let h=await tgApi(c.token,'getWebhookInfo');if(h.url===c.url)await tgApi(c.token,'deleteWebhook');await env.DB.batch([env.DB.prepare('DELETE FROM mswq_tg_config WHERE id=1'),env.DB.prepare('DELETE FROM mswq_tg_sessions')])}return out({ok:true,active:false})}
+return fail('方法不支持',405)
+}catch(e){return fail(e.message.startsWith('Telegram')?e.message:'机器人配置失败，请检查服务器配置',502)}}
+function tgPrompt(c){return (c==='US'?'🇺🇸 美国联邦':'🇩🇪 德国')+'工作日\n请输入 起始日期 工作日数\n例如：2026-11-06 30\n也可输入：今天 10\n默认不计入起始日；若需计入，末尾加“计入”。'+(c==='US'?'\n可选：DC（适用就职日）、EO（已登记的临时联邦休假）。':'')}
+async function tgUpdate(env,c,u){let m=u.message,q=u.callback_query,chat=m?.chat||q?.message?.chat;if(chat?.type!=='private')return;let id=String(chat.id),row=await env.DB.prepare('SELECT data FROM mswq_tg_sessions WHERE chat_id=?').bind(id).first(),s=row?JSON.parse(row.data):{mode:'',region:'ALL'};
+let save=()=>env.DB.prepare('INSERT INTO mswq_tg_sessions(chat_id,data) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET data=excluded.data').bind(id,JSON.stringify(s)).run(),send=(text,markup=TG_MENU)=>tgApi(c.token,'sendMessage',{chat_id:id,text,reply_markup:markup});
+if(q){await tgApi(c.token,'answerCallbackQuery',{callback_query_id:q.id});let r=q.data?.slice(3);if(q.data?.startsWith('de:')&&Object.hasOwn(TG_REG,r)&&s.mode==='de'){s.region=r;await save();await send('已选择：'+TG_REG[r]+'\n\n'+tgPrompt('DE'))}return}
+let t=(m?.text||'').trim();if(!t)return;if(/^\/(start|menu|cancel)(?:@\w+)?(?:\s|$)/.test(t)){s.mode='';delete s.base;await save();return send('👋 欢迎使用智能计算助手！\n请选择下方功能。日期按纽约或柏林当地时间计算。')}
+let i=TG_LABELS.indexOf(t);if(i>=0){s.mode=['salary','percent','us','de','holiday'][i];delete s.base;await save();if(i===0)return send('💰 工资计算器\n请输入金额，例如 10,000\n公式：金额 × 0.9 × 0.04 + 1,500');if(i===1)return send('📊 百分比计算器\n请输入 基数 百分比\n例如：2,285,245.8224 2%\n也可分两次输入。');if(i===2)return send(tgPrompt('US'));if(i===3){let a=Object.entries(TG_REG),rows=[];for(let j=0;j<a.length;j+=2)rows.push(a.slice(j,j+2).map(([k,v])=>({text:v,callback_data:'de:'+k})));return send('请选择德国适用地区：',{inline_keyboard:rows})}return send('📅 最近节假日提醒\n\n'+tgUpcoming('US','ALL')+'\n\n'+tgUpcoming('DE',s.region||'ALL'))}
+try{if(s.mode==='salary')return send('💰 工资计算结果\n计算结果：'+tgSalary(t)+'\n\n可继续输入金额。');
+if(['percent','percent2'].includes(s.mode)){let p=t.split(/[\s×*]+/).filter(Boolean);if(s.mode==='percent'&&p.length===1){tgDecimal(p[0]);s.base=p[0];s.mode='percent2';await save();return send('请输入百分比，例如 2 或 2%。')}if(s.mode==='percent2'&&p.length===1)p=[s.base,p[0]];if(p.length!==2)throw Error('请输入 基数 百分比，例如 10000 2%');let result=tgPercent(...p);s.mode='percent';delete s.base;await save();return send('📊 百分比计算结果\n基数：'+p[0]+'\n百分比：'+p[1].replace(/[%％]$/,'')+'%\n计算结果：'+result)}
+if(['us','de'].includes(s.mode)){let p=t.split(/\s+/),country=s.mode.toUpperCase();if(p.length<2||!/^\d+$/.test(p[1])||p.slice(2).some(x=>!['计入','不计入','DC','EO'].includes(x)))throw Error('请输入：2026-11-06 30（可选：计入）');let d=tgParse(p[0],country),inc=p.includes('计入'),r=tgWork(country,d,+p[1],inc,s.region||'ALL',p.slice(2));return send((country==='US'?'🇺🇸 美国联邦':'🇩🇪 德国 · '+TG_REG[s.region||'ALL'])+'工作日\n起始日期：'+tgShow(tgIso(d))+'\n工作日数：'+p[1]+'（'+(inc?'计入':'不计入')+'起始日）\n\n✅ 截止日期：'+tgShow(r.end)+'\n经过自然日：'+r.elapsed+'\n跳过周末：'+r.w+' 天\n额外跳过工作日假日：'+r.skip.length+' 天'+(r.skip.length?'\n'+r.skip.slice(0,15).join('\n'):'')+(r.skip.length>15?'\n…':''))}
+return send('请先点击下方功能按钮。')}catch(e){return send('⚠️ '+(e.message.startsWith('Telegram')?'发送失败，请稍后再试':e.message))}}
+async function tgWebhook(req,env){if(req.method!=='POST')return new Response('Not found',{status:404});let secret=req.headers.get('X-Telegram-Bot-Api-Secret-Token');if(!secret||secret.length>256)return new Response('Unauthorized',{status:401});try{let c=await tgOpen(env);if(!c||!await sameSecret(secret,c.secret))return new Response('Unauthorized',{status:401});let u=await parse(req,100000);await tgUpdate(env,c,u);return new Response('OK')}catch{return new Response('Retry',{status:500})}}
+
