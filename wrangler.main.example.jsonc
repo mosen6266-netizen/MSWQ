@@ -29,5 +29,10 @@
   ],
   "vars": {
     "MSWQ_BACKUP_GITHUB_REPO": "NEW_GITHUB_OWNER/NEW_REPOSITORY"
+  },
+  "triggers": {
+    "crons": [
+      "0,5,10 13,14 * * *"
+    ]
   }
 }

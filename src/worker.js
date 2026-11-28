@@ -537,6 +537,7 @@ async function handleAdminThumbnail(env,req,kind,id){
 async function handler(req,env){
  const url=new URL(req.url),p=url.pathname,method=req.method;
  if(p===TG_HOOK)return tgWebhook(req,env);
+ if(p===HP_HOOK)return hpWebhook(req,env);
  // Admin APIs remain reachable so administrators can safely change access IPs.
  if(protectedPublicPath(p)){
   const ip=normalizedClientIP(req.headers.get('cf-connecting-ip'));
@@ -770,6 +771,7 @@ async function handler(req,env){
  if(method==='GET'&&p==='/api/admin/backup/export')return mswqFullBackupResponse(env);
  if(method==='GET'&&p==='/api/admin/backup/inventory')return mswqBackupInventoryResponse(env);
  if(p==='/api/admin/telegram-calculator')return tgAdmin(req,env);
+ if(p==='/api/admin/telegram-holiday')return hpAdmin(req,env);
  if(method==='GET'&&p==='/api/admin/me')return out({ok:true,admin:true,twoFactor:true});
  if(method==='POST'&&p==='/api/admin/logout')return out({ok:true},200,{'set-cookie':'mswq_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});
  if(method==='POST'&&p==='/api/admin/types'){
@@ -1190,7 +1192,7 @@ async function handler(req,env){
  }
  return fail('接口不存在',404);
 }
-export default {async fetch(req,env){
+export default {async scheduled(controller,env){await hpScheduled(controller,env)},async fetch(req,env){
  try{
   if(!env.DB||!env.FILES)return fail('MSWQ 存储绑定未配置',503);
   return await handler(req,env);
@@ -1277,3 +1279,37 @@ if(['us','de'].includes(s.mode)){let country=s.mode.toUpperCase();if(!s.workDate
 return send('请先点击下方功能按钮。')}catch(e){return send('⚠️ '+(e.message.startsWith('Telegram')?'发送失败，请稍后再试':e.message),['percent','percent2'].includes(s.mode)?TG_PERCENT_BUTTONS:TG_MENU)}}
 async function tgWebhook(req,env){if(req.method!=='POST')return new Response('Not found',{status:404});let secret=req.headers.get('X-Telegram-Bot-Api-Secret-Token');if(!secret||secret.length>256)return new Response('Unauthorized',{status:401});try{let c=await tgOpen(env);if(!c||!await sameSecret(secret,c.secret))return new Response('Unauthorized',{status:401});let u=await parse(req,100000);await tgUpdate(env,c,u);return new Response('OK')}catch{return new Response('Retry',{status:500})}}
 
+
+
+/* Separate holiday push bot: one confirmed group, encrypted token, NY-local daily schedule. */
+const HP_HOOK='/api/telegram-holiday/webhook',HP_CRON='0,5,10 13,14 * * *';
+async function hpTables(env){await env.DB.batch([
+env.DB.prepare('CREATE TABLE IF NOT EXISTS mswq_hp_config (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)'),
+env.DB.prepare('CREATE TABLE IF NOT EXISTS mswq_hp_groups (chat_id TEXT PRIMARY KEY, title TEXT NOT NULL, active INTEGER NOT NULL, seen INTEGER NOT NULL)'),
+env.DB.prepare('CREATE TABLE IF NOT EXISTS mswq_hp_delivery (day TEXT PRIMARY KEY, status TEXT NOT NULL, updated INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT \'\')')])}
+async function hpOpen(env){let row=await env.DB.prepare('SELECT data FROM mswq_hp_config WHERE id=1').first();if(!row)return null;let [iv,ct]=row.data.split('.');return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64url(iv)},await tgKey(env),fromBase64url(ct))))}
+async function hpSave(env,c){await env.DB.prepare('INSERT INTO mswq_hp_config(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').bind(await tgSeal(env,c)).run()}
+function hpNY(ms){let parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(ms)),p=k=>parts.find(x=>x.type===k).value;return {day:p('year')+'-'+p('month')+'-'+p('day'),hour:+p('hour'),minute:+p('minute')}}
+function hpText(c){return '📅 每日节假日提醒\n\n'+tgUpcoming('US','ALL')+'\n\n'+tgUpcoming('DE',c.region||'ALL')+'\n\n⏰ 每日纽约时间 09:00 自动推送'}
+async function hpStatus(env,c){if(!c)return {ok:true,configured:false};let groups=(await env.DB.prepare('SELECT chat_id,title,active FROM mswq_hp_groups ORDER BY seen DESC LIMIT 30').all()).results||[],last=await env.DB.prepare('SELECT day,status,updated,detail FROM mswq_hp_delivery ORDER BY day DESC LIMIT 1').first();let h=null;try{h=await tgApi(c.token,'getWebhookInfo')}catch{}return {ok:true,configured:true,username:c.username,active:h?.url===c.url,group:c.group||'',region:c.region||'ALL',groups,last,regions:TG_REG}}
+async function hpAdmin(req,env){await hpTables(env);let c=await hpOpen(env);try{
+if(req.method==='GET')return out(await hpStatus(env,c));
+if(req.method==='POST'){let b=await parse(req,4000);
+if(b.action==='connect'){let token=String(b.token||'').trim();if(!/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(token))return fail('Token 格式不正确');if(c&&c.token!==token)return fail('请先停用当前推送机器人，再绑定新的 Token',409);let user=await tgApi(token,'getMe'),hook=await tgApi(token,'getWebhookInfo'),url=new URL(HP_HOOK,req.url).href;if(hook.url&&hook.url!==url)return fail('该机器人已绑定其他服务，请创建全新机器人',409);if(!user.can_join_groups)return fail('此机器人不允许加入群组，请在 BotFather 开启群组权限');
+let next={token,url,secret:c?.secret||base64url(crypto.getRandomValues(new Uint8Array(32))),username:user.username,botId:String(user.id),group:c?.group||'',region:c?.region||'ALL'};await hpSave(env,next);try{await tgApi(token,'setWebhook',{url,secret_token:next.secret,allowed_updates:['my_chat_member','message'],max_connections:1})}catch(e){if(c)await hpSave(env,c);else await env.DB.prepare('DELETE FROM mswq_hp_config WHERE id=1').run();throw e}return out(await hpStatus(env,next))}
+if(!c)return fail('请先绑定机器人',409);
+if(b.action==='bind'){let id=String(b.group||''),g=await env.DB.prepare('SELECT * FROM mswq_hp_groups WHERE chat_id=? AND active=1').bind(id).first();if(!g)return fail('请先将机器人加入目标群，再刷新状态',409);let member=await tgApi(c.token,'getChatMember',{chat_id:id,user_id:Number(c.botId)});if(!['member','administrator','creator','restricted'].includes(member.status)||member.status==='restricted'&&(!member.is_member||!member.can_send_messages))return fail('机器人不在群内或没有发送权限',409);c.group=id;await hpSave(env,c);return out(await hpStatus(env,c))}
+if(b.action==='region'){if(!Object.hasOwn(TG_REG,b.region))return fail('无效地区');c.region=b.region;await hpSave(env,c);return out(await hpStatus(env,c))}
+if(b.action==='test'){if(!c.group)return fail('请先确认目标群');let g=await env.DB.prepare('SELECT active FROM mswq_hp_groups WHERE chat_id=?').bind(c.group).first();if(!g?.active)return fail('机器人已不在群内');await tgApi(c.token,'sendMessage',{chat_id:c.group,text:'🧪 测试推送\n\n'+hpText(c)});return out(await hpStatus(env,c))}
+if(b.action==='unbind'){c.group='';await hpSave(env,c);return out(await hpStatus(env,c))}
+return fail('无效操作')}
+if(req.method==='DELETE'){if(c){let h=await tgApi(c.token,'getWebhookInfo');if(h.url===c.url)await tgApi(c.token,'deleteWebhook');await env.DB.batch([env.DB.prepare('DELETE FROM mswq_hp_config'),env.DB.prepare('DELETE FROM mswq_hp_groups'),env.DB.prepare('DELETE FROM mswq_hp_delivery')])}return out({ok:true,configured:false})}
+return fail('方法不支持',405)
+}catch(e){return fail(e.message.startsWith('Telegram')?e.message:'节假日机器人配置失败，请检查服务器配置',502)}}
+async function hpSeen(env,chat,active){if(!chat||!['group','supergroup'].includes(chat.type))return;await env.DB.prepare('INSERT INTO mswq_hp_groups(chat_id,title,active,seen) VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title,active=excluded.active,seen=excluded.seen').bind(String(chat.id),String(chat.title||chat.id).slice(0,200),active?1:0,Date.now()).run()}
+async function hpWebhook(req,env){if(req.method!=='POST')return new Response('Not found',{status:404});let secret=req.headers.get('X-Telegram-Bot-Api-Secret-Token');if(!secret||secret.length>256)return new Response('Unauthorized',{status:401});try{let c=await hpOpen(env);if(!c||!await sameSecret(secret,c.secret))return new Response('Unauthorized',{status:401});let u=await parse(req,100000),m=u.my_chat_member;if(m&&String(m.new_chat_member?.user?.id)===c.botId){let x=m.new_chat_member,active=['member','administrator','creator'].includes(x.status)||x.status==='restricted'&&x.is_member;await hpSeen(env,m.chat,active)}else{let m=u.message;if(m&&['group','supergroup'].includes(m.chat?.type)){if(m.migrate_to_chat_id){let old=String(m.chat.id),next=String(m.migrate_to_chat_id);await hpSeen(env,m.chat,false);await hpSeen(env,{id:next,title:m.chat.title,type:'supergroup'},true);if(c.group===old){c.group=next;await hpSave(env,c)}}else if(/^\/(?:register|start)(?:@\w+)?(?:\s|$)/.test(m.text||'')){await hpSeen(env,m.chat,true)}}}return new Response('OK')}catch{return new Response('Retry',{status:500})}}
+async function hpScheduled(controller,env){if(controller.cron!==HP_CRON)return;let now=hpNY(controller.scheduledTime);if(now.hour!==9||![0,5,10].includes(now.minute))return;try{await hpTables(env);let c=await hpOpen(env);if(!c?.group)return;let g=await env.DB.prepare('SELECT active FROM mswq_hp_groups WHERE chat_id=?').bind(c.group).first();if(!g?.active)return;
+let claim=await env.DB.prepare("INSERT INTO mswq_hp_delivery(day,status,updated,detail) VALUES(?,'sending',?,'') ON CONFLICT(day) DO UPDATE SET status='sending',updated=excluded.updated,detail='' WHERE mswq_hp_delivery.status='failed'").bind(now.day,Date.now()).run();if(!claim.meta?.changes)return;
+try{await tgApi(c.token,'sendMessage',{chat_id:c.group,text:hpText(c)})}catch(e){await env.DB.prepare("UPDATE mswq_hp_delivery SET status='failed',updated=?,detail=? WHERE day=?").bind(Date.now(),String(e.message).slice(0,120),now.day).run();return}
+await env.DB.prepare("UPDATE mswq_hp_delivery SET status='sent',updated=?,detail='' WHERE day=?").bind(Date.now(),now.day).run();await env.DB.prepare('DELETE FROM mswq_hp_delivery WHERE day<?').bind(tgIso(tgAdd(new Date(now.day+'T00:00:00Z'),-90))).run()
+}catch{console.error('Holiday push task failed')}}
