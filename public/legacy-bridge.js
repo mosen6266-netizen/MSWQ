@@ -18,20 +18,21 @@ btn.textContent='☁ 保存草稿 / 发布到前端';
 btn.title='把当前编辑器中的群剧本或个人流程保存到 MSWQ 云端';
 btn.style.cssText='position:fixed;right:22px;bottom:22px;z-index:99999;background:#176345;color:#fff;border:1px solid #53bf8c;border-radius:12px;padding:12px 17px;font-size:13px;font-weight:800;box-shadow:0 9px 30px #0008;cursor:pointer';
 document.body.appendChild(btn);
+function updateFloatingPublishLabel(){
+ const personal=document.body.classList.contains('p-on');
+ btn.textContent=personal?'☁ 发布当前个人流程':'☁ 保存草稿 / 发布到前端';
+ btn.title=personal?'发布左侧当前选中的个人流程':'把群剧本保存到 MSWQ 云端';
+}
+updateFloatingPublishLabel();
+new MutationObserver(updateFloatingPublishLabel).observe(document.body,{attributes:true,attributeFilter:['class']});
 btn.onclick=()=>{
  const personalPage=document.getElementById('personalPage');
  if(personalPage&&personalPage.getClientRects().length&&getComputedStyle(personalPage).visibility!=='hidden')return publishCurrentPersonal();
  show();
 };
-// Keep a visible publish control beside the personal-flow editing tools.
+// The lower-right publish button is the only regular personal publish control.
 const personalActions=document.querySelector('.p-side-action-grid');
 if(personalActions){
- const quick=document.createElement('button');
- quick.type='button';quick.className='p-btn small';quick.textContent='☁ 保存 / 发布到前端';
- quick.style.cssText='grid-column:1 / -1;background:#18563e;border:1px solid #4caf83;color:#f6fff8;font-weight:800';
- quick.textContent='☁ 发布当前个人流程';
- quick.title='直接发布左侧当前选中的个人流程，无需再次选择';
- quick.onclick=publishCurrentPersonal;personalActions.appendChild(quick);
  for(const [mode,label] of [['all','一键清空全部'],['zh','一键清空中文'],['en','一键清空英文']]){
   const clear=document.createElement('button');
   clear.type='button';clear.className='p-btn small';
