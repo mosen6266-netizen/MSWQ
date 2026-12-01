@@ -18,14 +18,31 @@ btn.textContent='☁ 保存草稿 / 发布到前端';
 btn.title='把当前编辑器中的群剧本或个人流程保存到 MSWQ 云端';
 btn.style.cssText='position:fixed;right:22px;bottom:22px;z-index:99999;background:#176345;color:#fff;border:1px solid #53bf8c;border-radius:12px;padding:12px 17px;font-size:13px;font-weight:800;box-shadow:0 9px 30px #0008;cursor:pointer';
 document.body.appendChild(btn);
-btn.onclick=()=>{show();};
+btn.onclick=()=>{
+ const personalPage=document.getElementById('personalPage');
+ if(personalPage&&personalPage.getClientRects().length&&getComputedStyle(personalPage).visibility!=='hidden')return publishCurrentPersonal();
+ show();
+};
 // Keep a visible publish control beside the personal-flow editing tools.
 const personalActions=document.querySelector('.p-side-action-grid');
 if(personalActions){
  const quick=document.createElement('button');
  quick.type='button';quick.className='p-btn small';quick.textContent='☁ 保存 / 发布到前端';
  quick.style.cssText='grid-column:1 / -1;background:#18563e;border:1px solid #4caf83;color:#f6fff8;font-weight:800';
- quick.onclick=show;personalActions.appendChild(quick);
+ quick.textContent='☁ 发布当前个人流程';
+ quick.title='直接发布左侧当前选中的个人流程，无需再次选择';
+ quick.onclick=publishCurrentPersonal;personalActions.appendChild(quick);
+ for(const [mode,label] of [['all','一键清空全部'],['zh','一键清空中文'],['en','一键清空英文']]){
+  const clear=document.createElement('button');
+  clear.type='button';clear.className='p-btn small';
+  clear.textContent=label;clear.title='只清空当前个人流程的指定话术正文，保留所有步骤和其他内容';
+  clear.style.cssText='border-color:#a86c6c;color:inherit;'+(mode==='all'?'grid-column:1 / -1;':'');
+  clear.onclick=()=>{
+   if(typeof window.mswqClearActivePersonalSpeech!=='function')return alert('请刷新编辑器后重试');
+   window.mswqClearActivePersonalSpeech(mode);
+  };
+  personalActions.appendChild(clear);
+ }
 }
 // The multi-flow export dialog can also publish exactly the checked flows.
 // Exporting HTML is deliberately kept separate from publishing.
@@ -59,8 +76,26 @@ function files(){
  return [...personal.map(v=>({kind:'personal',data:v})),...group.filter(v=>v&&v.id).map(v=>({kind:'group',data:v}))];
 }
 function close(){modal.style.display='none';modal.innerHTML='';}
+async function publishCurrentPersonal(){
+ if(bridgePublishing)return;
+ const activeId=typeof window.mswqGetActivePersonalFlowId==='function'
+  ?window.mswqGetActivePersonalFlowId()
+  :document.querySelector('#pFlowList .p-flow-item.active')?.dataset.fid;
+ if(!activeId)return alert('请先在左侧选择个人流程');
+ if(typeof window.mswqSavePersonalFlowNow==='function'&&window.mswqSavePersonalFlowNow()===false)return;
+ const selected=files().find(x=>x.kind==='personal'&&x.data.id===activeId);
+ if(!selected)return alert('当前流程尚未保存，请先保存后重试');
+ bridgePublishing=true;
+ modal.style.display='flex';
+ modal.innerHTML='<div style="width:min(620px,94vw);max-height:88vh;overflow:auto;border:1px solid #595e5a;border-radius:17px;background:#222425;color:#f6f6f5;padding:22px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><strong>发布当前个人流程</strong><button id="mswqClose" disabled>关闭</button></div><div id="mswqBridgeMsg" style="white-space:pre-wrap;color:#acd9bd;font-size:13px;margin-top:15px;overflow-wrap:anywhere"></div></div>';
+ const closeButton=$('#mswqClose');
+ closeButton.onclick=close;
+ try{await syncOne(selected,true,report);}
+ catch(error){report('发布失败：'+(error?.message||String(error)));}
+ finally{bridgePublishing=false;closeButton.disabled=false;}
+}
 function show(){
- const all=files();
+ const all=files().filter(x=>x.kind==='group');
  modal.style.display='flex';
  modal.innerHTML='<div style="width:min(620px,94vw);max-height:88vh;overflow:auto;border:1px solid #595e5a;border-radius:17px;background:#222425;color:#f6f6f5;padding:22px;box-shadow:0 30px 80px #000c"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><strong style="font-size:18px">同步到 MSWQ 在线前台</strong><button id="mswqClose" style="border:1px solid #555;background:#333;color:white;border-radius:8px;padding:5px 10px">关闭</button></div><p style="color:#adb3b1;font-size:12px;line-height:1.7">选择要发布的流程，系统直接上传与本编辑器「导出纯查看版 HTML」一致的原版页面。不会改用 MSWQ 的其它阅读样式。已经发布过的旧流程也可在这里重新发布一次，公开链接不变。</p><select id="mswqBridgeChoose" style="width:100%;background:#191b1c;color:#fff;border:1px solid #515351;border-radius:9px;padding:12px;margin:10px 0 18px">'+(all.length?all.map((x,i)=>'<option value="'+i+'">'+typeLabels[x.kind]+' · '+esc(x.data.name||'未命名')+(x.kind==='group'&&x.data.mswqImportedFromHtml?'（HTML 导入）':'')+'</option>').join(''):'<option>没有找到编辑器数据</option>')+'</select><div style="display:flex;gap:9px;flex-wrap:wrap"><button id="mswqDraft" '+(all.length?'':'disabled')+' style="border:1px solid #797a7c;background:#383a3b;border-radius:10px;color:#fff;padding:10px 15px;cursor:pointer">保存到后台草稿</button><button id="mswqPublish" '+(all.length?'':'disabled')+' style="border:1px solid #56c991;background:#176b48;border-radius:10px;color:#fff;font-weight:bold;padding:10px 15px;cursor:pointer">立即发布到前台</button></div><div id="mswqBridgeMsg" style="white-space:pre-wrap;color:#acd9bd;font-size:12px;margin-top:15px;overflow-wrap:anywhere"></div></div>';
  $('#mswqClose').onclick=close;
@@ -184,6 +219,9 @@ async function syncOne(selected,publish,notify=report){
     const snapshot=await req('/api/admin/items/'+old.id);
     const previous=snapshot.item;
     item.id=old.id;item.version=previous.version;item.slug=previous.slug;
+    // Republishing updates the same record without changing its dashboard order.
+    item.sort_order=previous.sort_order;
+    item.content.subgroupId=previous.content?.subgroupId||previous.subgroupId||'';
     response=await req('/api/admin/items/'+old.id,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(item)});
    }catch(err){
     if(err.message.includes('不存在'))response=null;
