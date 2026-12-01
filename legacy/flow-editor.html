@@ -834,6 +834,8 @@ textarea.p-replace-target{border:2px solid #f04452!important;background:#2a191e!
       <button class="p-btn" data-pa="add" data-kind="link">＋ 链接按钮</button>
       <button class="p-btn" data-pa="add" data-kind="attachment">＋ 附件</button>
       <button class="p-btn" data-pa="add" data-kind="section">＋ 分段</button>
+      <button class="p-btn" type="button" id="pUndoEdit" data-pa="undo-edit" title="撤销上一步编辑（Ctrl+Z）" disabled>↶ 撤销</button>
+      <button class="p-btn" type="button" id="pRestorePublished" data-pa="restore-published" title="重做：恢复到最后一次成功发布的版本" disabled>↷ 重做</button>
       <input id="pStepSearch" class="p-side-search p-search-steps" placeholder="搜索当前流程步骤…" autocomplete="off">
       <button class="p-btn small ghost" data-pa="clear-step-search" id="pClearSearch" title="清除搜索">×</button>
     </div>
@@ -2487,6 +2489,125 @@ function pMoveFlowOrder(from,to,after=false){
 function pFlow(){return pState.flows.find(f=>f.id===pActive)||null}
 function pGetStep(id){return pFlow()?.steps.find(s=>s.id===id)||null}
 
+// Per-flow, in-browser undo. Only actual content changes count, not timestamps.
+const pHistory=new Map(),pHistoryLimit=100;
+let pHistorySkip=false,pRestoringPublished=false;
+function pHistorySnapshot(flow){const {updatedAt,...state}=flow;return JSON.stringify(state)}
+function pHistoryCapture(flow){
+ if(!flow||pHistorySkip)return;
+ const current=pHistorySnapshot(flow),entry=pHistory.get(flow.id);
+ if(!entry){pHistory.set(flow.id,{current,past:[]});return}
+ if(current===entry.current)return;
+ entry.past.push(entry.current);if(entry.past.length>pHistoryLimit)entry.past.shift();entry.current=current;
+}
+function pHistoryCaptureAll(){
+ if(pHistorySkip)return;
+ const ids=new Set(pState.flows.map(f=>f.id));
+ for(const id of pHistory.keys())if(!ids.has(id))pHistory.delete(id);
+ for(const flow of pState.flows)pHistoryCapture(flow);
+ pHistoryButtons();
+}
+function pHistoryButtons(){
+ const flow=pFlow(),available=!!flow&&pMode==='edit'&&!pRestoringPublished;
+ p$('pUndoEdit').disabled=!available||!(pHistory.get(flow.id)?.past.length);
+ p$('pRestorePublished').disabled=!available;
+}
+for(const flow of pState.flows)pHistoryCapture(flow);
+function pHistoryRefresh(){
+ const top=p$('pSteps').scrollTop;
+ pSelectedSpeechId=null;pBatchSelected.clear();pBatchAnchor=null;pTiming.clear();
+ pCloseReplace();pCloseContext();pRender();p$('pSteps').scrollTop=top;
+}
+function pUndoEdit(){
+ const flow=pFlow();if(!flow||pMode!=='edit'||pRestoringPublished)return;
+ pHistoryCapture(flow);
+ const entry=pHistory.get(flow.id);if(!entry?.past.length)return;
+ const previous=entry.past[entry.past.length-1],old=entry.current;
+ const index=pState.flows.findIndex(f=>f.id===flow.id);
+ const restored={...JSON.parse(previous),updatedAt:Date.now()};
+ entry.past.pop();entry.current=previous;pState.flows[index]=restored;
+ if(!pSaveNow()){pState.flows[index]=flow;entry.past.push(previous);entry.current=old;pHistoryButtons();return}
+ pHistoryRefresh();pAlert('已撤销上一步编辑');
+}
+function pHistoryHasAttachment(id){
+ for(const entry of pHistory.values()){
+  for(const snapshot of entry.past){
+   // Match only actual attachment IDs; never inspect or log speech text.
+   const flow=JSON.parse(snapshot);
+   if(flow.steps?.some(step=>step.files?.some(file=>file.id===id)))return true;
+  }
+ }
+ return false;
+}
+function pHistoryResetChanged(){
+ const ids=new Set(pState.flows.map(f=>f.id));
+ for(const id of pHistory.keys())if(!ids.has(id))pHistory.delete(id);
+ for(const flow of pState.flows){
+  const current=pHistorySnapshot(flow),entry=pHistory.get(flow.id);
+  if(!entry||entry.current!==current)pHistory.set(flow.id,{current,past:[]});
+ }
+ pHistoryButtons();
+}
+// The successful-publish checkpoint is kept locally in IndexedDB, not localStorage.
+const pPublishedCheckpointKey=id=>'mswq:published-personal:'+id;
+window.mswqRememberPublishedPersonalHtml=async(id,html)=>{
+ if(typeof html!=='string'||!id)return;
+ await pFileOp('put',pPublishedCheckpointKey(id),new Blob([html],{type:'text/html;charset=utf-8'}));
+};
+function pReadPublishedPackage(html,id){
+ const raw=extractEmbeddedJson(html,'const pkg=');
+ if(raw.app!=='personal-flow-workspace'||raw.version!==1||!Array.isArray(raw.flows)||raw.flows.length!==1||raw.flows[0]?.id!==id||!Array.isArray(raw.flows[0].steps)||!raw.attachments||typeof raw.attachments!=='object')throw Error('无法识别当前流程对应的发布版本');
+ return raw;
+}
+function pRestorePublished(){
+ const current=pFlow();if(!current||pMode!=='edit'||pRestoringPublished)return;
+ const id=current.id;
+ pConfirm('恢复上次发布版本','重做将放弃当前流程尚未发布的修改，恢复到最后一次成功发布的版本。不会自动发布，也不会影响其他流程。确定继续？',()=>pRestorePublishedNow(id));
+}
+async function pRestorePublishedNow(id){
+ const original=pFlow();if(!original||original.id!==id||pRestoringPublished)return;
+ const before=pHistorySnapshot(original);
+ pRestoringPublished=true;pHistoryButtons();
+ try{
+  let packed=null;
+  // Read only the current flow's last published reader, from the user's browser.
+  if(typeof window.mswqGetPublishedPersonalHtml==='function'){
+   try{packed=pReadPublishedPackage(await window.mswqGetPublishedPersonalHtml(id),id)}catch{}
+  }
+  if(!packed){
+   const checkpoint=await pFileOp('get',pPublishedCheckpointKey(id));
+   if(!checkpoint)throw Error('未找到可恢复的已发布版本，请先确认该流程曾成功发布');
+   packed=pReadPublishedPackage(await checkpoint.text(),id);
+   if(!window.confirm('当前无法核实线上版本。是否恢复本浏览器记录的最后一次成功发布版本？'))return;
+  }
+  if(pFlow()?.id!==id||pHistorySnapshot(pFlow())!==before)throw Error('流程已切换或再次修改，已取消恢复');
+  const restored=structuredClone(packed.flows[0]);
+  for(const step of restored.steps){
+   for(const meta of step.files||[]){
+    if(!meta.id)throw Error('发布版本的附件标识无效');
+    if(await pFileOp('get',meta.id))continue;
+    const data=packed.attachments[meta.id]?.data;
+    if(typeof data!=='string')throw Error('发布版本的附件不完整，未恢复');
+    await pFileOp('put',meta.id,pDataToBlob(data));
+   }
+  }
+  if(pFlow()?.id!==id||pHistorySnapshot(pFlow())!==before)throw Error('流程已切换或再次修改，已取消恢复');
+  const index=pState.flows.findIndex(f=>f.id===id);
+  restored.updatedAt=Date.now();pState.flows[index]=restored;
+  if(!pSaveNow()){pState.flows[index]=original;throw Error('本机保存失败，原编辑内容未改变')}
+  // The restore itself is undoable, so accidental restoration can be reversed.
+  pHistoryRefresh();pAlert('已恢复到上次成功发布的版本');
+ }catch(err){pAlert(err.message||'恢复失败，原内容未改变')}
+ finally{pRestoringPublished=false;pHistoryButtons();}
+}
+document.addEventListener('keydown',e=>{
+ if(!document.body.classList.contains('p-on')||pMode!=='edit'||pDemoOverlay||e.isComposing||!(e.ctrlKey||e.metaKey)||e.shiftKey||e.key.toLowerCase()!=='z')return;
+ if(document.querySelector('.p-modal.show'))return;
+ const target=e.target;
+ if(target?.matches?.('input,textarea,[contenteditable]')&&!target.matches('[data-pfield],[data-plink-field],[data-p-custom-name],[data-p-custom-field],[data-kw-field]'))return;
+ if(!p$('pUndoEdit').disabled){e.preventDefault();e.stopPropagation();pUndoEdit();}
+},true);
+
 // 个人流程批量替换：只操作当前流程 speech 类型步骤的 zh/en 正文。
 // 查找字符串按字面量处理，避免 ; . [ ] $ 等符号被误当成正则表达式。
 let pReplaceFlowId=null;
@@ -2641,7 +2762,7 @@ p$('pReplaceDialog').addEventListener('click',e=>{if(e.target.id==='pReplaceDial
 function pSetStatus(txt){p$('pSaveIndicator').textContent=txt}
 function pSaveNow(){
  clearTimeout(pSavingTimer);
- try{localStorage.setItem(PKEY,JSON.stringify(pState));pSetStatus('✓ 已保存到本机 · '+new Date().toLocaleTimeString('zh-CN'));return true}
+ try{localStorage.setItem(PKEY,JSON.stringify(pState));pHistoryCaptureAll();pSetStatus('✓ 已保存到本机 · '+new Date().toLocaleTimeString('zh-CN'));return true}
  catch(e){console.error(e);pSetStatus('⚠ 保存失败，请立即导出备份');pAlert('浏览器保存空间不足，文字可能尚未保存。请立即导出备份');return false}
 }
 window.mswqSavePersonalFlowNow=()=>pSaveNow();
@@ -2655,7 +2776,7 @@ window.mswqClearActivePersonalSpeech=(mode)=>{
  const fields=mode==='all'?['zh','en']:[mode];
  const label={all:'全部中英文',zh:'中文',en:'英文'}[mode];
  const flowId=flow.id;
- pConfirm('一键清空'+label+'话术','仅清空当前流程的话术正文，保留话术行、标题、提示、链接、附件及其他步骤。此操作无法撤销，确定继续？',()=>{
+ pConfirm('一键清空'+label+'话术','仅清空当前流程的话术正文，保留话术行、标题、提示、链接、附件及其他步骤。确定继续？',()=>{
   const current=pFlow();
   if(pMode!=='edit'||!current||current.id!==flowId)return pAlert('当前流程已切换，已取消清空');
   const changes=[];
@@ -2677,7 +2798,7 @@ window.mswqClearActivePersonalSpeech=(mode)=>{
  });
 };
 
-function pSave(){const f=pFlow();if(f)f.updatedAt=Date.now();pSetStatus('正在保存…');clearTimeout(pSavingTimer);pSavingTimer=setTimeout(pSaveNow,180)}
+function pSave(){const f=pFlow();if(f){f.updatedAt=Date.now();pHistoryCapture(f);pHistoryButtons()}pSetStatus('正在保存…');clearTimeout(pSavingTimer);pSavingTimer=setTimeout(pSaveNow,180)}
 window.addEventListener('pagehide',()=>pSaveNow());
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')pSaveNow()});
 function pOpenDB(){
@@ -2729,6 +2850,7 @@ function pHeader(){
  p$('pReplaceTrigger').disabled=!exists||pMode!=='edit';
  p$('personalPage').querySelectorAll('[data-pa="add"]').forEach(el=>el.disabled=!exists);
  p$('pStepSearch').disabled=!exists;
+ pHistoryButtons();
  p$('personalPage').querySelectorAll('[data-pa="export-one"],[data-pa="export-reader"],[data-pa="copy-all"],[data-pa="reset-progress"],[data-pa="next"]').forEach(el=>el.disabled=!exists);
 }
 function pFileMarkup(s){
@@ -2857,8 +2979,8 @@ function pInsert(type,after=null){const f=pFlow();if(!f)return;const s=pStep(typ
  f.steps.splice(i>=0?i+1:f.steps.length,0,s);pSave();pRender();requestAnimationFrame(()=>{const card=p$('pSteps').querySelector(`[data-stepid="${s.id}"]`);card?.scrollIntoView({behavior:'smooth',block:'center'});card?.querySelector('textarea,input')?.focus({preventScroll:true})})}
 function pMove(id,delta){const f=pFlow(),i=f?.steps.findIndex(x=>x.id===id)??-1,j=i+delta;if(i<0||j<0||j>=f.steps.length)return;[f.steps[i],f.steps[j]]=[f.steps[j],f.steps[i]];const top=p$('pSteps').scrollTop;pSave();pRender();p$('pSteps').scrollTop=top}
 function pDuplicateStep(id){const f=pFlow(),i=f?.steps.findIndex(x=>x.id===id)??-1;if(i<0)return;const obj=JSON.parse(JSON.stringify(f.steps[i]));obj.id=pUid();obj.done=false;obj.links=(obj.links||[]).map(x=>({...x,id:pUid()}));f.steps.splice(i+1,0,obj);pSave();pRender();pAlert('已复制步骤（附件共用原文件）')}
-function pDeleteStep(id){const s=pGetStep(id);if(!s)return;pConfirm('删除步骤','删除这个步骤及其关联的按钮、附件引用？此操作无法撤销。',()=>{const f=pFlow();f.steps=f.steps.filter(x=>x.id!==id);if(pSelectedSpeechId===id)pSelectedSpeechId=null;pTiming.delete(id);pBatchSelected.delete(id);pSave();pRender();pCleanOrphans(s.files||[])})}
-async function pCleanOrphans(files){for(const m of files){if(pFindFile(m.id))continue;try{await pFileOp('delete',m.id)}catch(e){console.warn('未能清理孤立附件',e)}}}
+function pDeleteStep(id){const s=pGetStep(id);if(!s)return;pConfirm('删除步骤','删除这个步骤及其关联的按钮、附件引用？可以使用撤销恢复。',()=>{const f=pFlow();f.steps=f.steps.filter(x=>x.id!==id);if(pSelectedSpeechId===id)pSelectedSpeechId=null;pTiming.delete(id);pBatchSelected.delete(id);pSave();pRender();pCleanOrphans(s.files||[])})}
+async function pCleanOrphans(files){for(const m of files){if(pFindFile(m.id)||pHistoryHasAttachment(m.id))continue;try{await pFileOp('delete',m.id)}catch(e){console.warn('未能清理孤立附件',e)}}}
 async function pAddFiles(sid,files){
  const s=pGetStep(sid);if(!s||!files?.length)return;
  let success=0;for(const f of files){
@@ -3254,7 +3376,7 @@ function pTransferTargets(action){
  pContextView(action==='move'?'移动到哪里？':'复制到哪里？',b,()=>pTransferMainMenu(),b.length?'选择目标位置，原有顺序及内容会保留。':'没有其他可用目标；请先建立其他导航或个人流程。');
 }
 function pCloneStep(st){const copy=JSON.parse(JSON.stringify(st));copy.id=pUid();copy.done=false;copy.links=(copy.links||[]).map(link=>({...link,id:pUid()}));return copy}
-function pSaveTransfer(snap){if(pSaveNow())return true;pState=snap;pRender();pAlert('保存失败，已取消这次移动或复制，原数据未改变');return false}
+function pSaveTransfer(snap){pHistorySkip=true;let saved;try{saved=pSaveNow()}finally{pHistorySkip=false}if(saved){pHistoryResetChanged();return true}pState=snap;pRender();pAlert('保存失败，已取消这次移动或复制，原数据未改变');return false}
 function pTransferItem(d,action,target){
  const f=pState.flows.find(x=>x.id===d.sourceFlowId);if(!f||target===d.navKey)return;
  const src=d.navKey==='keywords'?f.keywords:d.navKey==='notes'?null:f.customNavGroups.find(g=>('custom:'+g.id)===d.navKey)?.items;
@@ -3348,6 +3470,8 @@ p$('personalPage').addEventListener('click',async e=>{
   case 'duplicate-flow':{const f=pFlow();if(!f)return;const n=JSON.parse(JSON.stringify(f));n.id=pUid();n.name=f.name+'（副本）';n.createdAt=Date.now();n.updatedAt=Date.now();const stepMap=new Map();n.steps.forEach(s=>{const old=s.id;s.id=pUid();stepMap.set(old,s.id);s.done=false;s.links.forEach(l=>l.id=pUid())});n.noteNavOrder=(n.noteNavOrder||[]).map(id=>stepMap.get(id)).filter(Boolean);n.keywords=(n.keywords||[]).map(k=>({...k,id:pUid()}));const groupMap=new Map();n.customNavGroups=(n.customNavGroups||[]).map(g=>{const old=g.id,id=pUid();groupMap.set(old,id);return {...g,id,items:(g.items||[]).map(k=>({...k,id:pUid()}))}});n.navOrder=(n.navOrder||[]).map(k=>k.startsWith('custom:')?'custom:'+(groupMap.get(k.slice(7))||''):k).filter(k=>k==='notes'||k==='keywords'||(k.startsWith('custom:')&&k.length>7));pState.flows.push(n);pState.flowOrder.push(n.id);pSelectFlow(n.id);pSave();p$('pFlowList').scrollTop=p$('pFlowList').scrollHeight;pAlert('已复制整个流程');break}
   case 'delete-flow':{const f=pFlow();if(!f)return;pConfirm('删除个人流程',`确定删除「${f.name}」及所有步骤吗？删除无法撤销，建议先导出备份。`,()=>{pState.flows=pState.flows.filter(x=>x.id!==f.id);pState.flowOrder=pState.flowOrder.filter(id=>id!==f.id);pActive=pOrderedFlows()[0]?.id||null;pSaveNow();pRender();pCleanOrphans(f.steps.flatMap(s=>s.files||[]))});break}
   case 'mode':await pOpenExactDemo();break;
+  case 'undo-edit':pUndoEdit();break;
+  case 'restore-published':pRestorePublished();break;
   case 'toggle-side':pToggleSide(pSideTab===btn.dataset.side?'none':btn.dataset.side);break;
   case 'new-custom-nav':{const f=pFlow();if(!f){pAlert('请先选择个人流程');break}const name=prompt('新导航标题','新导航');if(name===null)break;const id=pUid();(f.customNavGroups||(f.customNavGroups=[])).push({id,name:name.trim()||'新导航',items:[]});pSave();pRenderCustomNav();pToggleSide('custom:'+id);break}
   case 'custom-copy':{const v=pFlow()?.customNavGroups?.find(g=>g.id===btn.dataset.gid)?.items.find(k=>k.id===btn.dataset.kid)?.value;if(v){if(await pCopy(v))pAlert('已复制内容');else pAlert('复制失败')}else pAlert('请先填写内容');break}
