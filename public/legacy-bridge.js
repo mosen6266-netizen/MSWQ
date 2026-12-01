@@ -6,6 +6,21 @@
 const $=s=>document.querySelector(s),KEY='mswq.bridgeMap.v1';
 const get=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};
 const mapped=()=>get(KEY)||{};
+// Retrieve only the published reader for the selected personal flow.
+// This happens in the administrator's browser when restoration is requested.
+window.mswqGetPublishedPersonalHtml=async(id)=>{
+ if(typeof id!=='string'||!id)throw Error('当前流程标识无效');
+ const known=mapped()['personal:'+id];
+ const fallback=('personal-'+id.replace(/[^a-zA-Z0-9_-]/g,'-')).toLowerCase();
+ const slugs=[...new Set([known?.slug,fallback].filter(Boolean))];
+ for(const slug of slugs){
+  const response=await fetch('/view/'+encodeURIComponent(slug),{credentials:'same-origin',cache:'no-store'});
+  if(!response.ok)continue;
+  const html=await response.text();
+  if(html.includes('const pkg=')&&html.includes('personal-flow-workspace'))return html;
+ }
+ throw Error('未找到已发布的流程页面');
+};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const typeLabels={personal:'个人流程',group:'群剧本'};
@@ -242,6 +257,11 @@ async function syncOne(selected,publish,notify=report){
    const published={...saved,status:'published'};
    const result=await req('/api/admin/items/'+saved.id,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(published)});
    saved=result.item;
+   // Remember the exact reader only after the final publish request succeeds.
+   if(kind==='personal'&&typeof window.mswqRememberPublishedPersonalHtml==='function'){
+    try{await window.mswqRememberPublishedPersonalHtml(data.id,exportedHtml)}
+    catch(error){console.warn('本机发布版本备份未保存；仍可尝试从线上已发布页面恢复')}
+   }
   }
   remembered[mapKey]={id:saved.id,slug:saved.slug};
   try{localStorage.setItem(KEY,JSON.stringify(remembered))}
