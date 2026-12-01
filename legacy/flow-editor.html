@@ -2650,6 +2650,38 @@ function pSaveNow(){
  catch(e){console.error(e);pSetStatus('⚠ 保存失败，请立即导出备份');pAlert('浏览器保存空间不足，文字可能尚未保存。请立即导出备份');return false}
 }
 window.mswqSavePersonalFlowNow=()=>pSaveNow();
+
+window.mswqGetActivePersonalFlowId=()=>pFlow()?.id||null;
+window.mswqClearActivePersonalSpeech=(mode)=>{
+ if(pMode!=='edit')return pAlert('请先返回编辑模式');
+ const flow=pFlow();
+ if(!flow)return pAlert('请先选择左侧的个人流程');
+ if(!['all','zh','en'].includes(mode))return;
+ const fields=mode==='all'?['zh','en']:[mode];
+ const label={all:'全部中英文',zh:'中文',en:'英文'}[mode];
+ const flowId=flow.id;
+ pConfirm('一键清空'+label+'话术','仅清空当前流程的话术正文，保留话术行、标题、提示、链接、附件及其他步骤。此操作无法撤销，确定继续？',()=>{
+  const current=pFlow();
+  if(pMode!=='edit'||!current||current.id!==flowId)return pAlert('当前流程已切换，已取消清空');
+  const changes=[];
+  for(const step of current.steps||[]){
+   if(step.type!=='speech')continue;
+   for(const key of fields){changes.push([step,key,step[key]]);step[key]='';}
+  }
+  const oldUpdated=current.updatedAt;
+  current.updatedAt=Date.now();
+  clearTimeout(pSavingTimer);
+  if(!pSaveNow()){
+   for(const [step,key,value] of changes)step[key]=value;
+   current.updatedAt=oldUpdated;
+   pRender();
+   return;
+  }
+  pRender();
+  pAlert('当前流程'+label+'话术已清空');
+ });
+};
+
 function pSave(){const f=pFlow();if(f)f.updatedAt=Date.now();pSetStatus('正在保存…');clearTimeout(pSavingTimer);pSavingTimer=setTimeout(pSaveNow,180)}
 window.addEventListener('pagehide',()=>pSaveNow());
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')pSaveNow()});
