@@ -497,7 +497,7 @@ function bookmarkPublicIP(ip){
 }
 async function bookmarkPublicDNS(host,signal){
  const lists=await Promise.all(['A','AAAA'].map(async type=>{
-  const r=await fetch('https://cloudflare-dns.com/dns-query?name='+encodeURIComponent(host)+'&type='+type,{headers:{accept:'application/dns-json'},redirect:'error',signal});
+  const r=await fetch('https://cloudflare-dns.com/dns-query?name='+encodeURIComponent(host)+'&type='+type,{headers:{accept:'application/dns-json'},redirect:'manual',signal});
   if(!r.ok)throw Error('DNS failure');
   const data=await r.json();if(data.Status!==0)throw Error('DNS failure');
   return (data.Answer||[]).filter(x=>x.type===1||x.type===28).map(x=>String(x.data||''));
@@ -548,7 +548,7 @@ async function bookmarkPreview(req){
  if(raw.length>1800)return new Response(null,{status:400});
  const target=bookmarkPreviewURL(raw);if(!target||target.origin===u.origin)return new Response(null,{status:404});
  target.search='';
- const key=new Request(u.origin+'/api/public/bookmark-preview-cache/'+base64url(await digest('bookmark-v1:'+target.href)));
+ const key=new Request(u.origin+'/api/public/bookmark-preview-cache/'+base64url(await digest('bookmark-v2:'+target.href)));
  const cache=caches.default;
  const privateResponse=r=>new Response(r.body,{status:r.status,headers:{'content-type':r.headers.get('content-type')||'image/png','cache-control':r.status===200?'private, max-age=86400':'private, max-age=900','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"}});
  try{const saved=await cache.match(key);if(saved)return privateResponse(saved)}catch{}

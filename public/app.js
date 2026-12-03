@@ -320,7 +320,7 @@ function bookmarkCard(x){
  if(!x||!absoluteHttpUrl(x.url))return '';
  const url=new URL(x.url),domain=url.hostname.replace(/^www\./,'');
  const previewUrl=new URL(url.href);previewUrl.search='';previewUrl.hash='';
- const automaticCover='<span class="bookmark-auto-fallback" aria-hidden="true">↗</span><img class="bookmark-auto-preview" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="/api/public/bookmark-preview?url='+esc(encodeURIComponent(previewUrl.href))+'" alt="">';
+ const automaticCover='<span class="bookmark-auto-fallback" aria-hidden="true">↗</span><img class="bookmark-auto-preview" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="/api/public/bookmark-preview?v=2&url='+esc(encodeURIComponent(previewUrl.href))+'" alt="">';
  return '<article class="bookmark-public-card">'+
   '<div class="bookmark-public-image">'+(x.assetId?'<button type="button" class="bookmark-cover-preview" data-action="media-preview" data-id="'+esc(x.assetId)+'" data-media="image" data-title="'+esc(x.title)+'" aria-label="放大预览网站封面"><img loading="lazy" src="'+asset(x.assetId)+'" alt="'+esc(x.title)+'"></button>':automaticCover)+'</div>'+
   '<div class="bookmark-public-info"><div class="bookmark-domain">'+esc(domain)+'</div><h2>'+esc(x.title||domain)+'</h2>'+
