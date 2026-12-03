@@ -310,11 +310,19 @@ function mediaTrigger(mediaType,fileId,label){
   '<span class="profile-media-label">点击放大预览</span></button>'+
   '<a class="profile-media-download" href="'+asset(fileId)+'?download=1" download>↓ 保存 / 下载'+(video?'视频':'图片')+'</a>';
 }
+document.addEventListener('load',e=>{
+ const img=e.target;
+ if(!(img instanceof HTMLImageElement)||!img.classList.contains('bookmark-auto-preview'))return;
+ img.classList.toggle('bookmark-auto-logo',img.naturalWidth<240||img.naturalWidth/img.naturalHeight<1.25);
+ img.classList.add('bookmark-auto-ready');
+},true);
 function bookmarkCard(x){
  if(!x||!absoluteHttpUrl(x.url))return '';
  const url=new URL(x.url),domain=url.hostname.replace(/^www\./,'');
+ const previewUrl=new URL(url.href);previewUrl.search='';previewUrl.hash='';
+ const automaticCover='<span class="bookmark-auto-fallback" aria-hidden="true">↗</span><img class="bookmark-auto-preview" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="/api/public/bookmark-preview?url='+esc(encodeURIComponent(previewUrl.href))+'" alt="">';
  return '<article class="bookmark-public-card">'+
-  '<div class="bookmark-public-image">'+(x.assetId?'<button type="button" class="bookmark-cover-preview" data-action="media-preview" data-id="'+esc(x.assetId)+'" data-media="image" data-title="'+esc(x.title)+'" aria-label="放大预览网站封面"><img loading="lazy" src="'+asset(x.assetId)+'" alt="'+esc(x.title)+'"></button>':'<span>↗</span>')+'</div>'+
+  '<div class="bookmark-public-image">'+(x.assetId?'<button type="button" class="bookmark-cover-preview" data-action="media-preview" data-id="'+esc(x.assetId)+'" data-media="image" data-title="'+esc(x.title)+'" aria-label="放大预览网站封面"><img loading="lazy" src="'+asset(x.assetId)+'" alt="'+esc(x.title)+'"></button>':automaticCover)+'</div>'+
   '<div class="bookmark-public-info"><div class="bookmark-domain">'+esc(domain)+'</div><h2>'+esc(x.title||domain)+'</h2>'+
   (x.note?'<p>'+esc(x.note)+'</p>':'')+
   '<div class="bookmark-card-actions"><a class="bookmark-open" href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">打开网址 ↗</a>'+

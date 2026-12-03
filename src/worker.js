@@ -476,6 +476,102 @@ async function siteIpList(env){
   return {ips:[...new Set(data.ips.map(normalizedClientIP).filter(Boolean))].slice(0,300),updatedAt:String(data.updatedAt||'')};
  }catch{return {ips:[],updatedAt:''}}
 }
+// Automatic bookmark covers. Fetch public metadata only, without visitor credentials.
+function bookmarkPreviewURL(raw,base){
+ try{
+  const u=new URL(raw,base),h=u.hostname.toLowerCase().replace(/\.$/,'');
+  if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.port||
+   h.length>253||!h.includes('.')||!/[a-z]/.test(h)||!/^([a-z0-9-]+\.)+[a-z0-9-]+$/.test(h)||
+   /(?:^|\.)(?:localhost|local|internal|lan|home|test|invalid|example|onion)$/.test(h))return null;
+  u.hash='';return u;
+ }catch{return null}
+}
+function bookmarkPublicIP(ip){
+ if(/^\d+\.\d+\.\d+\.\d+$/.test(ip)){
+  const [a,b,c,d]=ip.split('.').map(Number);
+  return [a,b,c,d].every(x=>x>=0&&x<=255)&&a>0&&a<224&&a!==10&&a!==127&&
+   !(a===100&&b>=64&&b<=127)&&!(a===169&&b===254)&&!(a===172&&b>=16&&b<=31)&&
+   !(a===192&&[0,2,88,168].includes(b))&&!(a===198&&[18,19,51].includes(b))&&!(a===203&&b===0&&c===113);
+ }
+ return /^[23][0-9a-f]{3}:/i.test(ip)&&!/^2001:(?:0*:|db8:|0*2:|0*1[0-9a-f]:)|^2002:/i.test(ip);
+}
+async function bookmarkPublicDNS(host,signal){
+ const lists=await Promise.all(['A','AAAA'].map(async type=>{
+  const r=await fetch('https://cloudflare-dns.com/dns-query?name='+encodeURIComponent(host)+'&type='+type,{headers:{accept:'application/dns-json'},redirect:'error',signal});
+  if(!r.ok)throw Error('DNS failure');
+  const data=await r.json();if(data.Status!==0)throw Error('DNS failure');
+  return (data.Answer||[]).filter(x=>x.type===1||x.type===28).map(x=>String(x.data||''));
+ }));
+ const ips=lists.flat();return ips.length>0&&ips.every(bookmarkPublicIP);
+}
+async function bookmarkFetch(raw,signal,origin){
+ let target=bookmarkPreviewURL(raw);
+ for(let hops=0;hops<4&&target;hops++){
+  if(target.origin===origin||!await bookmarkPublicDNS(target.hostname,signal))throw Error('Unsupported host');
+  const response=await fetch(target.href,{redirect:'manual',signal,headers:{accept:'text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/jpeg,image/gif,image/x-icon;q=0.9,*/*;q=0.1'}});
+  if([301,302,303,307,308].includes(response.status)){
+   const next=response.headers.get('location');await response.body?.cancel();
+   if(!next)throw Error('Invalid redirect');target=bookmarkPreviewURL(next,target.href);continue;
+  }
+  if(!response.ok){await response.body?.cancel();throw Error('Preview unavailable')}
+  return {response,url:target};
+ }
+ throw Error('Too many redirects');
+}
+async function bookmarkReadLimited(response,limit,partial=false){
+ if(!partial&&Number(response.headers.get('content-length')||0)>limit){await response.body?.cancel();throw Error('Preview too large')}
+ if(!response.body)throw Error('No body');
+ const reader=response.body.getReader(),chunks=[];let size=0;
+ try{
+  for(;;){const {done,value}=await reader.read();if(done)break;
+   if(size+value.length>limit){if(!partial)throw Error('Preview too large');chunks.push(value.slice(0,limit-size));size=limit;break}
+   chunks.push(value);size+=value.length;if(partial&&size>=limit)break;
+  }
+ }finally{try{await reader.cancel()}catch{}}
+ const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}return bytes;
+}
+async function bookmarkPreviewCandidates(page,base){
+ const og=[],twitter=[],icons=[];
+ const rw=new HTMLRewriter().on('meta',{element(e){
+  const k=(e.getAttribute('property')||e.getAttribute('name')||'').toLowerCase(),v=e.getAttribute('content');
+  if(v&&['og:image','og:image:url','og:image:secure_url'].includes(k))og.push(v);
+  if(v&&['twitter:image','twitter:image:src'].includes(k))twitter.push(v);
+ }}).on('link',{element(e){
+  const rel=(e.getAttribute('rel')||'').toLowerCase().split(/\s+/),href=e.getAttribute('href');
+  if(href&&(rel.includes('icon')||rel.includes('apple-touch-icon')))icons.push(href);
+ }});
+ await rw.transform(new Response(page,{headers:{'content-type':'text/html; charset=utf-8'}})).arrayBuffer();
+ return [...new Set([...og.slice(0,2),...twitter.slice(0,1),...icons.slice(0,2),'/favicon.ico'].map(x=>bookmarkPreviewURL(x,base)?.href).filter(Boolean))];
+}
+async function bookmarkPreview(req){
+ const u=new URL(req.url),raw=u.searchParams.get('url')||'';
+ if(raw.length>1800)return new Response(null,{status:400});
+ const target=bookmarkPreviewURL(raw);if(!target||target.origin===u.origin)return new Response(null,{status:404});
+ target.search='';
+ const key=new Request(u.origin+'/api/public/bookmark-preview-cache/'+base64url(await digest('bookmark-v1:'+target.href)));
+ const cache=caches.default;
+ const privateResponse=r=>new Response(r.body,{status:r.status,headers:{'content-type':r.headers.get('content-type')||'image/png','cache-control':r.status===200?'private, max-age=86400':'private, max-age=900','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"}});
+ try{const saved=await cache.match(key);if(saved)return privateResponse(saved)}catch{}
+ const signal=AbortSignal.timeout(9000),allowed=new Set(['image/png','image/jpeg','image/webp','image/gif','image/avif','image/x-icon','image/vnd.microsoft.icon']);
+ const mime=r=>(r.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+ const asImage=async r=>{const type=mime(r);if(!allowed.has(type)){await r.body?.cancel();return null}const bytes=await bookmarkReadLimited(r,1800000);return bytes.length?new Response(bytes,{headers:{'content-type':type,'cache-control':'public, max-age=604800'}}):null};
+ let image=null,candidates=[new URL('/favicon.ico',target).href];
+ try{
+  const page=await bookmarkFetch(target.href,signal,u.origin),type=mime(page.response);
+  if(allowed.has(type))image=await asImage(page.response);
+  else if(type==='text/html'||type==='application/xhtml+xml'){
+   const bytes=await bookmarkReadLimited(page.response,160000,true);
+   candidates=await bookmarkPreviewCandidates(new TextDecoder().decode(bytes),page.url.href);
+  }else await page.response.body?.cancel();
+ }catch{}
+ for(const candidate of candidates){
+  if(image||signal.aborted)break;
+  try{image=await asImage((await bookmarkFetch(candidate,signal,u.origin)).response)}catch{}
+ }
+ if(!image)image=new Response(null,{status:404,headers:{'cache-control':'public, max-age=1800'}});
+ try{await cache.put(key,image.clone())}catch{}
+ return privateResponse(image);
+}
 function protectedPublicPath(path){
  return path==='/'||path.startsWith('/view/')||path==='/docx'||path==='/docx/'||
   path==='/api/public'||path.startsWith('/api/public/')||path.startsWith('/api/docx/')||
@@ -654,6 +750,7 @@ async function handler(req,env){
   return DOCX_ADMIN_BACKEND.fetch(new Request(target,{method:'GET'}),{DB:env.DOCX_DB,KHMB:env.DOCX_KV},{});
  }
  if(method==='GET'&&p==='/api/health')return out({ok:true,app:'MSWQ',version:'1.5.3',testMode:false,twoFactor:true});
+ if(method==='GET'&&p==='/api/public/bookmark-preview')return bookmarkPreview(req);
  if(method==='GET'&&p==='/api/public')return out(await fetchPublic(env));
  if(method==='GET'&&p.startsWith('/api/public/item/')){
   const slug=decodeURIComponent(p.slice('/api/public/item/'.length));
