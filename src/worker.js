@@ -213,6 +213,11 @@ const PERSONAL_SWITCH_STYLE = [
  '#flowTabs.mswq-personal-hide-local{display:none!important}',
  '@media(max-width:650px){#mswqPersonalSwitch .mswq-personal-link{max-width:185px;font-size:12px;padding:9px 11px}}'
 ].join('');
+// Online-only download control; the original export remains unchanged.
+function decorateReaderDownload(response){
+ const link='<a class="mswq-home-link" data-mswq-download="true" href="?download=1" download style="margin:0 6px 8px 0;flex-shrink:0" aria-label="下载 HTML">下载 HTML</a>';
+ return new HTMLRewriter().on('a[data-mswq-home="true"]',{element(element){element.after(link,{html:true})}}).transform(response);
+}
 function decoratePersonalFlowResponse(response,fast=false){
  const rewriter=new HTMLRewriter()
   .on('head',{element(element){
@@ -553,6 +558,8 @@ async function handler(req,env){
  if(method==='GET'&&p.startsWith('/view/')){
   const slug=decodeURIComponent(p.slice('/view/'.length));
   const item=await env.DB.prepare("SELECT id,kind,status,title,content,version FROM items WHERE slug=? AND status='published'").bind(slug).first();
+  const downloadReader=url.searchParams.get('download')==='1';
+  if(downloadReader&&(!item||!['personal','group'].includes(item.kind)))return fail('未找到已发布的个人流程或群剧本',404);
   if(item?.kind==='html'){
    const direct=htmlAssetLink(JSON.parse(item.content||'{}').htmlAssetId);
    return direct?Response.redirect(direct,302):fail('HTML 页面缺少有效文件',404);
@@ -586,6 +593,15 @@ async function handler(req,env){
      }
     }
     if(validExport){
+     if(downloadReader){
+      const filename=(String(item.title||'MSWQ').replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g,'_').trim().slice(0,120)||'MSWQ')+'.html';
+      return new Response(exact.body,{status:200,headers:{
+       'content-type':'text/html; charset=utf-8',
+       'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(filename),
+       'cache-control':'private, no-store','x-content-type-options':'nosniff',
+       'referrer-policy':'no-referrer'
+      }});
+     }
      const fast=item.kind==='personal'&&url.searchParams.get('fast')==='1';
      const embedded=fast&&url.searchParams.get('embedded')==='1';
      // Only signed/versioned navigation URLs are cacheable. An updated item
@@ -594,7 +610,7 @@ async function handler(req,env){
      // Browser-only caching with mandatory revalidation: this must never be
      // cached by a shared CDN, and the Worker IP access gate still runs first.
      const cachePolicy='private, no-cache';
-     const etag='"mswq-'+item.id+'-'+String(exact.etag||'')+'-'+String(item.version)+'-'+(fast?'fast':'full')+'"';
+     const etag='"mswq-'+item.id+'-'+String(exact.etag||'')+'-'+String(item.version)+'-'+(fast?'fast':'full')+'-download-ui1"';
      const headers={
       'content-type':'text/html; charset=utf-8','cache-control':cachePolicy,
       'etag':etag,'x-content-type-options':'nosniff',
@@ -608,11 +624,14 @@ async function handler(req,env){
      }
      if(embedded)headers['content-security-policy']=headers['content-security-policy'].replace("frame-ancestors 'none'","frame-ancestors 'self'");
      const originalResponse=new Response(exact.body,{status:200,headers});
-     return item.kind==='personal'?decoratePersonalFlowResponse(originalResponse,fast):originalResponse;
+     const online=decorateReaderDownload(originalResponse);
+     return item.kind==='personal'?decoratePersonalFlowResponse(online,fast):online;
     }
    }
   }
  }
+ if(method==='GET'&&p.startsWith('/view/')&&url.searchParams.get('download')==='1')
+  return fail('当前内容没有与最新发布版本一致的原版 HTML，请管理员在原编辑器重新发布一次后下载',409);
  if(method==='GET'&&(p==='/'||p==='/admin'||p==='/admin/'||p.startsWith('/view/')))return html(ASSETS.html);
  if(method==='GET'&&p==='/assets/app.js')return serveStaticBrowserAsset(req,ASSETS.js,'application/javascript; charset=utf-8');
  if(method==='GET'&&p==='/assets/package-upload.js')return serveStaticBrowserAsset(req,ASSETS.packageUpload,'application/javascript; charset=utf-8');

@@ -439,7 +439,7 @@ async function showReader(slugText,localItem=null,preloadedItem=null){
   body=blocks.map((b,i)=>blockRender(b,i,item)).join('')||'<div class="empty">尚无公开内容</div>';
  }
  const showPersonalSwitch=item.kind==='personal'&&!S.preview;
- root.innerHTML='<div class="reader-shell'+(showPersonalSwitch?' reader-shell-personal':'')+'"><header class="reader-top"><a href="/" data-mswq-back="true" class="btn sm">返回</a><h1>'+esc(item.title)+'</h1><span class="pill">'+esc(typeNames[item.kind]||'内容')+'</span>'+(S.preview?'<button class="btn sm" data-action="back-edit">返回编辑</button>':'')+'</header>'+
+ root.innerHTML='<div class="reader-shell'+(showPersonalSwitch?' reader-shell-personal':'')+'"><header class="reader-top"><a href="/" data-mswq-back="true" class="btn sm">返回</a><h1>'+esc(item.title)+'</h1><span class="pill">'+esc(typeNames[item.kind]||'内容')+'</span>'+(!S.preview&&['personal','group'].includes(item.kind)?'<a class="btn sm" href="/view/'+encodeURIComponent(item.slug)+'?download=1" download>下载 HTML</a>':'')+(S.preview?'<button class="btn sm" data-action="back-edit">返回编辑</button>':'')+'</header>'+
   (showPersonalSwitch?'<nav id="mswqPersonalSwitch" aria-label="全部个人流程快速切换" hidden></nav>':'')+
   '<div class="reader-grid'+(nav?'':' reader-no-sidebar')+'"><main class="reader-main"><div class="muted small">'+esc(item.category||'MSWQ')+'　'+esc(item.description||'')+'</div><h1 style="margin:8px 0 24px;font-size:27px">'+esc(item.title)+'</h1>'+body+'</main>'+(nav?'<aside class="reader-aside"><h3>绿色提示导航</h3>'+nav+'</aside>':'')+'</div></div>';
  if(showPersonalSwitch){
