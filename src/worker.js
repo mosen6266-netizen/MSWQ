@@ -878,6 +878,21 @@ async function handler(req,env){
     .bind('item_subgroups',JSON.stringify(updated)).run();
   return out({ok:true,itemId:id,subgroupId});
  }
+ // Cover-only update: no content, title or other private fields are read or rewritten.
+ const coverMatch=p.match(/^\/api\/admin\/items\/([a-f0-9-]{32,40})\/cover$/i);
+ if(method==='PUT'&&coverMatch){
+  const id=coverMatch[1],body=await parse(req,4000);
+  if(typeof body?.thumbnail!=='string'||!Number.isSafeInteger(body.version)||body.version<1)return fail('封面参数无效',400);
+  const thumbnail=body.thumbnail.trim();
+  if(thumbnail.length>240||thumbnail&&!/^\/api\/(?:icon|asset)\/[a-f0-9-]{36}$/i.test(thumbnail)&&!allowedUrl(thumbnail))return fail('图片地址无效',400);
+  const old=await env.DB.prepare('SELECT thumbnail,version FROM items WHERE id=?').bind(id).first();
+  if(!old)return fail('内容不存在',404);
+  if(old.version!==body.version)return fail('版本已更新，请刷新后重试',409);
+  if((old.thumbnail||'')===thumbnail)return out({ok:true,thumbnail,version:old.version});
+  const result=await env.DB.prepare('UPDATE items SET thumbnail=?,version=version+1 WHERE id=? AND version=?').bind(thumbnail,id,old.version).run();
+  if(Number(result.meta?.changes??0)!==1)return fail('版本已更新，请刷新后重试',409);
+  return out({ok:true,thumbnail,version:old.version+1});
+ }
  if(method==='GET'&&p==='/api/admin/items'){
   const [rows,settings]=await Promise.all([
    env.DB.prepare('SELECT * FROM items ORDER BY sort_order ASC,updated_at DESC').all(),config(env)

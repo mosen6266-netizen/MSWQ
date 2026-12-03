@@ -41,6 +41,32 @@ function subgroupPickerHtml(item){
   groups.map(g=>'<option value="'+esc(g.id)+'" '+(g.id===current?'selected':'')+'>'+esc(g.name)+'</option>').join('')+
   '</select><div class="muted small">在「分类管理」新增子分组后，就可以将卡片归入对应区域。</div></div>';
 }
+function listCoverButton(item){
+ const cover=item.thumbnail||'';
+ return '<button type="button" draggable="false" class="list-cover-button tile-image'+(cover?' tile-image--custom':'')+'" data-action="list-cover" data-id="'+esc(item.id)+'" title="单击更换封面" aria-label="更换卡片封面">'+
+ (cover?'<img draggable="false" src="'+esc(thumbCover(cover))+'" data-thumb-fallback="'+esc(coverPreview(cover))+'" alt="" loading="lazy" decoding="async">':'')+
+ '<span class="tile-brand"><span>MS</span><em>WQ</em></span><span class="list-cover-edit" aria-hidden="true">✎</span></button>';
+}
+async function openListCover(item){
+ await loadIcons();
+ openModal('<h2>更换卡片封面</h2><p class="muted small">仅更新封面，不修改正文或发布状态。</p>'+
+ '<div class="list-cover-dialog" data-item-id="'+esc(item.id)+'" data-version="'+esc(item.version)+'">'+
+ '<div class="list-cover-current"></div>'+
+ '<div class="field"><label>图片地址</label><input id="listCoverValue" value="'+esc(item.thumbnail||'')+'" placeholder="留空恢复默认封面"></div>'+
+ '<div class="flex" style="flex-wrap:wrap;margin:12px 0"><label class="btn sm special-upload-label">上传图片<input id="listCoverUpload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"></label><button type="button" class="btn sm" data-action="list-cover-default">恢复默认封面</button></div>'+
+ '<div class="muted small" style="margin:8px 0">从图标库选择</div>'+
+ (S.icons.length?'<div class="icon-picker-grid">'+S.icons.map(a=>'<button type="button" class="icon-picker-item" data-action="list-cover-select" data-id="'+esc(a.id)+'">'+imgThumb('icons',a.id,iconPreview(a.id))+'<span>'+esc(a.name)+'</span></button>').join('')+'</div>':'<div class="empty">图标库暂无图片，可直接上传。</div>')+
+ '<div class="flex end" style="margin-top:16px"><button type="button" class="btn" data-action="close-modal">取消</button><button type="button" class="btn green" data-action="list-cover-save">保存封面</button></div></div>');
+ updateListCoverPreview(item.thumbnail||'');
+}
+function updateListCoverPreview(thumbnail){
+ const input=$('#listCoverValue'),target=$('#currentModal .list-cover-current');
+ if(!input||!target)return;
+ input.value=thumbnail;
+ target.innerHTML=listCoverButton({id:'',thumbnail});
+ const button=target.querySelector('button');
+ button.removeAttribute('data-action');button.disabled=true;button.querySelector('.list-cover-edit')?.remove();
+}
 function coverPickerHtml(item){
  const cover=item.thumbnail||'';
  return '<div class="field"><label>卡片顶部封面图片 / 图标</label>'+
@@ -636,6 +662,7 @@ function libraryHtml(){
     const canSort=!sortingDisabled&&scopeItems.length>1,canDrag=!sortingDisabled&&(canSort||subgroups.length>0);
     return '<tr class="library-sort-row" draggable="'+canDrag+'" data-content-row="'+esc(x.id)+'" data-content-group="'+esc(id)+'" data-content-subgroup="'+esc(scope)+'">'+
      '<td class="library-sort-cell"><span class="library-grip" title="拖动到目标子分组或同组其他位置">⠿</span><span class="library-index">'+(index+1)+'</span></td>'+
+     '<td class="library-cover-cell">'+listCoverButton(x)+'</td>'+
      '<td><strong>'+esc(x.title)+'</strong><div class="tiny muted truncate">/view/'+esc(x.slug)+'</div></td>'+
      '<td><span class="library-tab-label">'+esc(typeNames[id]||id)+'</span></td>'+
      '<td class="small muted">'+esc(x.kind==='html'?'HTML 文件':(typeNames[x.kind]||x.kind))+'</td>'+
@@ -649,7 +676,7 @@ function libraryHtml(){
      '</div></td></tr>';
    }).join('');
   };
-  const table=rows=>'<div class="library-table-wrap"><table class="admin-table library-table"><thead><tr><th>拖动</th><th>标题 / 路径</th><th>所在标签页</th><th>内容形式</th><th>状态</th><th class="library-action-heading">排序 / 操作</th></tr></thead><tbody>'+renderRows(rows)+'</tbody></table></div>';
+  const table=rows=>'<div class="library-table-wrap"><table class="admin-table library-table"><thead><tr><th>拖动</th><th>封面</th><th>标题 / 路径</th><th>所在标签页</th><th>内容形式</th><th>状态</th><th class="library-action-heading">排序 / 操作</th></tr></thead><tbody>'+renderRows(rows)+'</tbody></table></div>';
   const bySubgroups=subgroups.length?
    [...subgroups.map(g=>({id:g.id,name:g.name})),{id:'',name:'其他内容（未分组）'}].map(g=>{
     const groupAll=all.filter(x=>scopeFor(x)===g.id),groupVisible=groupAll.filter(matches);
@@ -1392,6 +1419,28 @@ case 'retry-bookmarks':{
   S.picking=null;closeModal();adminRender();break;
  case 'close-modal':closeModal();break;
  case 'copy-asset':await navigator.clipboard.writeText(location.origin+publicAsset(id));toast('素材链接已复制');break;
+ case 'list-cover':{
+  const item=S.items.find(x=>x.id===id);
+  if(item)await openListCover(item);
+  break;
+ }
+ case 'list-cover-select':updateListCoverPreview(icon(id));break;
+ case 'list-cover-default':updateListCoverPreview('');break;
+ case 'list-cover-save':{
+  const dialog=$('#currentModal .list-cover-dialog'),input=$('#listCoverValue');
+  if(!dialog||!input)break;
+  const thumbnail=input.value.trim();
+  if(thumbnail.length>240||thumbnail&&!/^\/api\/(?:icon|asset)\/[a-f0-9-]{36}$/i.test(thumbnail)&&!absoluteHttpUrl(thumbnail))return toast('请输入有效图片地址（最多240字符）');
+  if(dialog.dataset.saving==='1')break;
+  dialog.dataset.saving='1';el.disabled=true;
+  try{
+   const itemId=dialog.dataset.itemId;
+   const res=await api('/api/admin/items/'+encodeURIComponent(itemId)+'/cover',{method:'PUT',...jsonBody({version:Number(dialog.dataset.version),thumbnail})});
+   S.items=S.items.map(x=>x.id===itemId?{...x,thumbnail:res.thumbnail,version:res.version}:x);
+   if(dialog.isConnected)closeModal();adminRender();toast('封面已保存');
+  }finally{delete dialog.dataset.saving;el.disabled=false}
+  break;
+ }
  case 'pick-cover':{
   await loadIcons();
   const imgs=S.icons;
@@ -1733,6 +1782,21 @@ document.addEventListener('change',async e=>{
   S.settings.custom_types=created.custom_types;S.settings.type_order=created.type_order;applyCustomTypes(S.settings);
   S.edit.category=created.type.id;
   adminRender();return;
+ }
+ if(t.id==='listCoverUpload'){
+  const file=t.files?.[0];if(!file)return;
+  const mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'}[file.name.split('.').pop().toLowerCase()];
+  if(!mime||!file.size||file.size>12000000)return toast('封面只支持 PNG、JPG、WebP、GIF，最大12MB');
+  const dialog=t.closest('.list-cover-dialog'),save=dialog?.querySelector('[data-action="list-cover-save"]');
+  if(dialog?.dataset.saving==='1')return;
+  t.disabled=true;if(save)save.disabled=true;
+  try{
+   const res=await api('/api/admin/icons',{method:'POST',headers:{'content-type':mime,'x-file-name':encodeURIComponent(file.name)},body:await file.arrayBuffer()});
+   if(dialog?.isConnected){updateListCoverPreview(icon(res.icon.id));toast('图片已上传，请保存封面')}
+   await loadIcons(true);
+  }catch(err){toast('封面上传失败：'+err.message)}
+  finally{t.disabled=false;if(save)save.disabled=false}
+  return;
  }
  if(t.id==='coverUpload'&&S.edit){
   const file=t.files?.[0];if(!file)return;
