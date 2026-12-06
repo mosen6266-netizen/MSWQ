@@ -499,12 +499,13 @@ async function openAdmin(){
   S.admin=true;
   await loadAdmin();
   const initialTab=new URLSearchParams(location.search).get('tab');
-  if(['dashboard','library','categories','bookmarks','profile','html-files','icons','ip-access','assets','settings','import','legacy','legacy-docx','telegram-bot','holiday-bot'].includes(initialTab))S.tab=initialTab;
+  if(['dashboard','library','categories','bookmarks','profile','html-files','icons','ip-access','assets','settings','import','legacy','legacy-docx','telegram-bot','holiday-bot','gmail-monitor'].includes(initialTab))S.tab=initialTab;
   if(['assets','html-files'].includes(initialTab))await loadAssets();
   if(initialTab==='icons')await loadIcons();
   if(initialTab==='ip-access')await loadIpAccess();
   if(initialTab==='telegram-bot')await tgLoad();
   if(initialTab==='holiday-bot')await hpLoad();
+  if(initialTab==='gmail-monitor')await mmLoad();
   adminRender();
  }catch(err){
   S.admin=false;
@@ -517,7 +518,7 @@ async function loadAdmin(){
  S.items=data.items;S.settings=settings.settings;applyCustomTypes(S.settings);
 }
 function sideNav(){
- const links=[['dashboard','◫','总览'],['library','☰','内容管理'],['categories','☷','分类管理'],['bookmarks','▣','网址收藏'],['profile','◈','个人名片'],['html-files','▣','HTML 文件管理'],['icons','▧','图标管理'],['ip-access','⛨','IP 访问限制'],['assets','▤','文件素材'],['settings','⚙','前台设置'],['import','⇧','导入与备份'],['legacy','▦','原版流程编辑器'],['legacy-docx','▣','DOCX 模板后台'],['telegram-bot','✈','Telegram 机器人'],['holiday-bot','◷','节假日推送机器人']];
+ const links=[['dashboard','◫','总览'],['library','☰','内容管理'],['categories','☷','分类管理'],['bookmarks','▣','网址收藏'],['profile','◈','个人名片'],['html-files','▣','HTML 文件管理'],['icons','▧','图标管理'],['ip-access','⛨','IP 访问限制'],['assets','▤','文件素材'],['settings','⚙','前台设置'],['import','⇧','导入与备份'],['legacy','▦','原版流程编辑器'],['legacy-docx','▣','DOCX 模板后台'],['telegram-bot','✈','Telegram 机器人'],['holiday-bot','◷','节假日推送机器人'],['gmail-monitor','✉','Gmail 邮件监控']];
  return '<aside class="admin-sidebar"><div class="admin-side-header"><div class="brand">MS<em>WQ</em></div><div class="muted tiny">统一内容管理系统</div></div><nav class="admin-side-menu">'+links.map(x=>'<button class="admin-nav '+(S.tab===x[0]||S.tab==='editor'&&S.returnTab===x[0]?'active':'')+'" data-action="tab" data-id="'+x[0]+'">'+x[1]+' '+x[2]+'</button>').join('')+'</nav><div class="admin-side-foot"><div>Google 双重验证 · 已登录</div><div class="flex" style="margin-top:12px;gap:12px"><a href="/" target="_blank">打开前台 ↗</a><button class="btn sm" data-action="admin-logout">退出登录</button></div></div></aside>';
 }
 const adminPanelCache=new Map();
@@ -529,8 +530,8 @@ function discardAdminPanelCache(kind){
  else adminPanelCache.clear();
 }
 function adminRender(){
- const heading={dashboard:'后台总览',library:'内容管理',categories:'分类管理',bookmarks:'网址收藏管理',profile:'个人名片管理',editor:'内容编辑','html-files':'HTML 文件管理',icons:'图标管理','ip-access':'IP 访问限制',assets:'素材与文件管理',settings:'公开首页设置',import:'导入 / 导出',legacy:'原版流程编辑器','legacy-docx':'DOCX 模板后台','telegram-bot':'Telegram 机器人','holiday-bot':'节假日推送机器人'}[S.tab]||'管理后台';
- const summary={dashboard:'统一管理流程、剧本、页面与文档入口',library:'草稿不会被公开，点击发布后用户即可查看',categories:'全部分类都能重命名、拖动排序、隐藏、删除和恢复，不影响原有内容',bookmarks:'管理网址收藏列表并发布到前台',profile:'自由添加文字、链接、图片和视频',editor:'编辑完成后可以保存草稿或直接发布','html-files':'上传和管理 HTML 网页和完整工具包；支持预览、源文件与 ZIP 下载',icons:'独立图标库：不与文件素材重复、同步或互相删除','ip-access':'只有白名单 IP 可以访问前台网站及 HTML 工具',assets:'图片与文件保存在 MSWQ 独立文件存储',settings:'更改公开页面标题、描述、布局与公告',import:'兼容群剧本和个人流程原版 JSON 备份',legacy:'你上传的完整本地编辑器，可直接同步发布到 MSWQ','legacy-docx':'仅管理员可进入原 DOCX 模板管理功能','telegram-bot':'配置 Telegram 计算助手，自动连接和管理机器人','holiday-bot':'独立群组机器人，每天纽约时间上午 9 点推送'}[S.tab];
+ const heading={dashboard:'后台总览',library:'内容管理',categories:'分类管理',bookmarks:'网址收藏管理',profile:'个人名片管理',editor:'内容编辑','html-files':'HTML 文件管理',icons:'图标管理','ip-access':'IP 访问限制',assets:'素材与文件管理',settings:'公开首页设置',import:'导入 / 导出',legacy:'原版流程编辑器','legacy-docx':'DOCX 模板后台','telegram-bot':'Telegram 机器人','holiday-bot':'节假日推送机器人','gmail-monitor':'Gmail 邮件监控'}[S.tab]||'管理后台';
+ const summary={dashboard:'统一管理流程、剧本、页面与文档入口',library:'草稿不会被公开，点击发布后用户即可查看',categories:'全部分类都能重命名、拖动排序、隐藏、删除和恢复，不影响原有内容',bookmarks:'管理网址收藏列表并发布到前台',profile:'自由添加文字、链接、图片和视频',editor:'编辑完成后可以保存草稿或直接发布','html-files':'上传和管理 HTML 网页和完整工具包；支持预览、源文件与 ZIP 下载',icons:'独立图标库：不与文件素材重复、同步或互相删除','ip-access':'只有白名单 IP 可以访问前台网站及 HTML 工具',assets:'图片与文件保存在 MSWQ 独立文件存储',settings:'更改公开页面标题、描述、布局与公告',import:'兼容群剧本和个人流程原版 JSON 备份',legacy:'你上传的完整本地编辑器，可直接同步发布到 MSWQ','legacy-docx':'仅管理员可进入原 DOCX 模板管理功能','telegram-bot':'配置 Telegram 计算助手，自动连接和管理机器人','holiday-bot':'独立群组机器人，每天纽约时间上午 9 点推送','gmail-monitor':'绑定多个 Gmail 邮箱，统一发送邮件到达通知'}[S.tab];
  const action=S.tab==='library'?'<button class="btn green" data-action="new-html-card">＋ 添加 HTML 卡片</button><button class="btn green" data-action="open-docx-create">＋ 添加 DOCX 入口</button><button class="btn primary" data-action="new-item">＋ 新建其他内容</button>':S.tab==='bookmarks'||S.tab==='profile'?'<button class="btn green" data-action="new-special" data-id="'+S.tab+'">＋ 新建'+(S.tab==='profile'?'个人名片':'网址收藏夹')+'</button>':S.tab==='editor'?'<button class="btn" data-action="tab" data-id="'+esc(S.returnTab||'library')+'">← 返回列表</button>':'<a href="/" target="_blank" class="btn sm">查看前台 ↗</a>';
  // Both large editors are mounted once and reused. Hiding an iframe
  // retains its document, unsaved form state and initialized scripts.
@@ -617,7 +618,32 @@ async function tgLoad(){try{S.tgStatus=await api('/api/admin/telegram-calculator
 async function hpLoad(){try{S.hpStatus=await api('/api/admin/telegram-holiday')}catch(e){S.hpStatus={error:e.message}}}
 function hpPanel(){let s=S.hpStatus||{},groups=s.groups||[],active=groups.find(g=>g.chat_id===s.group&&g.active),status=s.error?'状态查询失败：'+s.error:s.configured?(s.active?'已连接 · @'+s.username:'Webhook 未连接'):'尚未绑定机器人';return row('节假日推送机器人','与原计算机器人完全独立；每天纽约时间 09:00 推送美国、德国最近节假日及所有已发布收藏网址的访问检测。','<div class="notice">'+esc(status)+'</div><div class="field" style="margin-top:18px"><label>新机器人 Token</label><input id="hpToken" type="password" autocomplete="new-password" placeholder="粘贴新机器人 Token"></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="hp-connect">保存并启用</button><button class="btn" data-action="hp-refresh">刷新状态</button>'+(s.configured?'<button class="btn" data-action="hp-stop">停用机器人</button>':'')+(s.username&&/^[A-Za-z0-9_]+$/.test(s.username)?'<a class="btn" href="https://t.me/'+esc(s.username)+'?startgroup=true" target="_blank" rel="noopener">添加到群组 ↗</a>':'')+'</div>')+row('目标群组','将新机器人加入群组后刷新状态，再确认唯一目标群。若未识别，请在群内发送 /register@机器人用户名。','<div class="notice">'+esc(active?'当前群组：'+active.title:s.group?'原群组已不可用，请重新选择':'尚未确认目标群组')+'</div><div class="field" style="margin-top:15px"><label>已识别群组</label><select id="hpGroup"><option value="">请选择</option>'+groups.filter(g=>g.active).map(g=>'<option value="'+esc(g.chat_id)+'" '+(g.chat_id===s.group?'selected':'')+'>'+esc(g.title)+' ('+esc(g.chat_id)+')</option>').join('')+'</select></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="hp-bind">确认群组</button><button class="btn" data-action="hp-test" '+(!active?'disabled':'')+'>立即测试推送</button>'+(s.group?'<button class="btn" data-action="hp-unbind">解除群组绑定</button>':'')+'</div>')+row('推送设置','纽约当地上午 09:00，自动切换夏令时；失败时在 09:05 / 09:10 重试。','<div class="field"><label>德国节假日地区</label><select id="hpRegion">'+Object.entries(s.regions||{ALL:'全国通用'}).map(([k,v])=>'<option value="'+esc(k)+'" '+(k===(s.region||'ALL')?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></div><button class="btn" data-action="hp-region">保存地区</button><p class="muted small">最近定时推送：'+esc(s.last?s.last.day+' · '+({sent:'成功',failed:'失败',sending:'处理中'}[s.last.status]||s.last.status)+(s.last.detail?' · '+s.last.detail:''):'暂无记录')+'</p><p class="muted small">最近网址检测推送：'+esc(s.siteLast?s.siteLast.day+' · '+({sent:'成功',failed:'失败',sending:'处理中'}[s.siteLast.status]||s.siteLast.status)+(s.siteLast.detail?' · '+s.siteLast.detail:''):'暂无记录')+'</p>')}
 
+
+async function mmLoad(){try{S.mmStatus=await api('/api/admin/gmail-monitor')}catch(e){S.mmStatus={error:e.message}}}
+function mmPanel(){
+ let s=S.mmStatus||{},gs=s.groups||[],as=s.accounts||[],active=gs.find(g=>g.chat_id===s.group&&g.active),count=k=>(s.stats||[]).find(x=>x.status===k)?.n||0;
+ let result=new URLSearchParams(location.search).get('mail_result');
+ return (result?'<div class="notice">'+(result==='ok'?'邮箱授权成功':'邮箱授权未完成，请检查 Google OAuth 配置后重试')+'</div>':'')+
+ row('Telegram 邮件通知机器人','独立于现有计算及节假日机器人；仅转发邮件到达提醒，不读取正文、主题或验证码。','<div class="notice">'+esc(s.error|| (s.configured?(s.online?'已连接 · @'+s.username:'已绑定，Webhook 未连接'):'尚未绑定'))+'</div><div class="field"><label>BotFather Token</label><input id="mmToken" type="password" autocomplete="new-password" placeholder="使用独立机器人"></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="mm-connect">绑定机器人</button><button class="btn" data-action="mm-refresh">刷新</button>'+(s.configured?'<button class="btn" data-action="mm-disconnect">解除机器人</button>':'')+(s.username&&/^[A-Za-z0-9_]+$/.test(s.username)?'<a class="btn" target="_blank" rel="noopener" href="https://t.me/'+esc(s.username)+'?startgroup=true">加入群组 ↗</a>':'')+'</div>')+
+ row('目标群组','自动记录机器人入群事件。若已入群但未识别，在群内发送 /register@机器人用户名，再刷新。仅向明确确认的一个群推送。','<div class="notice">'+esc(active?'当前群组：'+active.title:s.group?'目标群不可用，请重新选择':'尚未选择群组')+'</div><div class="field"><label>已识别群组</label><select id="mmGroup"><option value="">请选择</option>'+gs.filter(x=>x.active).map(g=>'<option value="'+esc(g.chat_id)+'" '+(g.chat_id===s.group?'selected':'')+'>'+esc(g.title)+' ('+esc(g.chat_id)+')</option>').join('')+'</select></div><div class="flex"><button class="btn green" data-action="mm-group">确认目标群</button><button class="btn" data-action="mm-test" '+(!active?'disabled':'')+'>测试推送</button><button class="btn" data-action="mm-group-clear">解除目标群</button></div>')+
+ row('Google OAuth 授权配置','首次使用需在自己的 Google Cloud 项目启用 Gmail API，并创建 Web 应用 OAuth 客户端。仅使用 gmail.metadata 权限。','<div class="notice">'+(s.oauth?'OAuth 已配置':'尚未配置 OAuth')+'</div><div class="field"><label>授权回调地址（复制到 Google Cloud）</label><input readonly value="'+esc(s.redirect||'')+'"></div><div class="field"><label>OAuth 客户端 ID</label><input id="mmClient" placeholder="…apps.googleusercontent.com"></div><div class="field"><label>OAuth 客户端密钥</label><input id="mmSecret" type="password" autocomplete="new-password"></div><button class="btn green" data-action="mm-oauth">保存 OAuth 配置</button><p class="muted small">个人 Gmail 可按 Google Cloud 的 OAuth 测试用户及验证规则添加；Workspace 可能需要管理员允许应用。测试模式授权可能在 7 天后过期。</p>')+
+ row('绑定邮箱','逐个通过 Google 官方授权；全部已启用邮箱的新邮件提醒发往上面确认的群。初次绑定不发送历史邮件。','<div class="flex" style="margin-bottom:12px"><button class="btn green" data-action="mm-authorize" '+(!s.oauth||!active?'disabled':'')+'>＋ 绑定 / 重新授权 Gmail</button><button class="btn" data-action="mm-refresh">刷新状态</button><span class="muted small">'+as.length+' 个邮箱</span></div>'+(as.length?'<div class="special-list">'+as.map(a=>'<div class="special-list-item"><div><strong>'+esc(a.email)+'</strong><div class="muted small">'+esc(a.alias)+' · '+esc(a.status)+(a.checked?' · '+esc(new Date(a.checked).toLocaleString()):'')+'</div></div><div class="flex" style="flex-wrap:wrap"><button class="btn sm" data-action="mm-alias" data-id="'+esc(a.id)+'">修改备注</button><button class="btn sm" data-action="mm-'+(a.enabled?'pause':'resume')+'" data-id="'+esc(a.id)+'">'+(a.enabled?'暂停':'启用')+'</button><button class="btn sm" data-action="mm-remove" data-id="'+esc(a.id)+'">解绑</button></div></div>').join('')+'</div>':'<div class="empty">暂未绑定邮箱</div>'))+
+ row('通知状态','包含普通、垃圾、促销、社交、系统及自动归档邮件；不转发邮件内容。轮询每分钟启动，按邮箱轮转处理。','<div class="stats"><div class="stat"><span>推送成功（保留90天）</span><strong>'+count('sent')+'</strong></div><div class="stat"><span>待处理</span><strong>'+count('pending')+'</strong></div><div class="stat"><span>结果不确定（不自动重复发送）</span><strong>'+count('uncertain')+'</strong></div></div><p class="muted small">示例：📩 收到新邮件 · 邮箱备注：公司邮箱 · 邮件类型：垃圾邮件。历史游标过期需重新授权；暂停期间或切换群组可能影响积压提醒。</p>')
+}
+async function mmAction(action,id,el){
+ const path='/api/admin/gmail-monitor',b={action,id};
+ if(action==='refresh'){await mmLoad();adminRender();return}
+ if(action==='connect'){b.token=$('#mmToken')?.value.trim();if(!b.token)return toast('请输入机器人 Token')}
+ if(action==='oauth'){b.client=$('#mmClient')?.value.trim();b.secret=$('#mmSecret')?.value.trim();if(!b.client||!b.secret)return toast('请输入 OAuth ID 和密钥')}
+ if(action==='group'){b.group=$('#mmGroup')?.value;if(!b.group)return toast('请选择群组');if(!confirm('确认将所有已授权邮箱的到达提醒发往该群？请确认群成员均获准接收通知。'))return}
+ if(action==='alias'){const a=(S.mmStatus?.accounts||[]).find(x=>x.id===id);b.alias=prompt('输入邮箱备注（通知将展示此备注，不要包含敏感信息）',a?.alias||'');if(b.alias===null)return}
+ if(['disconnect','remove','group-clear','test'].includes(action)&&!confirm({disconnect:'解除机器人并停止全部推送？',remove:'删除该邮箱本地授权和通知记录？可在 Google 帐户中撤销应用授权。','group-clear':'解除目标群并停止推送？',test:'向选定群组发送测试通知？'}[action]))return;
+ el.disabled=true;
+ try{const res=await api(path,{method:'POST',...jsonBody(b)});if(action==='authorize'){const u=new URL(res.url);if(u.origin!=='https://accounts.google.com')throw Error('无效授权地址');location.assign(u.href);return}S.mmStatus=res;adminRender();toast('已保存')}finally{el.disabled=false}
+}
+
 function adminPanel(){
+ if(S.tab==='gmail-monitor')return mmPanel();
  if(S.tab==='holiday-bot')return hpPanel();
  if(S.tab==='telegram-bot')return tgPanel();
  if(S.tab==='dashboard'){
@@ -1218,6 +1244,7 @@ case 'retry-bookmarks':{
   await saveSubgroups(all,'子分组顺序已保存');break;
  }
  case 'move-content':await reorderContent(id,null,Number(el.dataset.dir));break;
+ case 'mm-connect':case 'mm-refresh':case 'mm-disconnect':case 'mm-group':case 'mm-group-clear':case 'mm-test':case 'mm-oauth':case 'mm-authorize':case 'mm-alias':case 'mm-pause':case 'mm-resume':case 'mm-remove':await mmAction(el.dataset.action.slice(3),id,el);break;
  case 'hp-connect':{const token=$('#hpToken')?.value.trim();if(!token)return toast('请输入新机器人 Token');el.disabled=true;try{S.hpStatus=await api('/api/admin/telegram-holiday',{method:'POST',...jsonBody({action:'connect',token})});adminRender();toast('已连接，请添加到群组')}finally{el.disabled=false}break;}
  case 'hp-refresh':await hpLoad();adminRender();break;
  case 'hp-stop':if(confirm('停用独立节假日机器人？')){S.hpStatus=await api('/api/admin/telegram-holiday',{method:'DELETE'});adminRender();toast('已停用')}break;
@@ -1233,6 +1260,7 @@ case 'retry-bookmarks':{
   if(id==='ip-access')await loadIpAccess();
   if(id==='telegram-bot')await tgLoad();
   if(id==='holiday-bot')await hpLoad();
+  if(id==='gmail-monitor')await mmLoad();
   adminRender();break;
  }
  case 'go-html-upload':closeModal();S.tab='html-files';await loadAssets();history.replaceState(null,'','/admin?tab=html-files');adminRender();break;

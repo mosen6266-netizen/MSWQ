@@ -639,6 +639,8 @@ async function handler(req,env){
  const url=new URL(req.url),p=url.pathname,method=req.method;
  if(p===TG_HOOK)return tgWebhook(req,env);
  if(p===HP_HOOK)return hpWebhook(req,env);
+ if(p===MM_HOOK)return mmWebhook(req,env);
+ if(p===MM_CB)return mmOAuthCallback(req,env);
  // Admin APIs remain reachable so administrators can safely change access IPs.
  if(protectedPublicPath(p)){
   const ip=normalizedClientIP(req.headers.get('cf-connecting-ip'));
@@ -888,6 +890,7 @@ async function handler(req,env){
  if(method==='GET'&&p==='/api/admin/backup/inventory')return mswqBackupInventoryResponse(env);
  if(p==='/api/admin/telegram-calculator')return tgAdmin(req,env);
  if(p==='/api/admin/telegram-holiday')return hpAdmin(req,env);
+ if(p===MM_API)return mmAdmin(req,env);
  if(method==='GET'&&p==='/api/admin/me')return out({ok:true,admin:true,twoFactor:true});
  if(method==='POST'&&p==='/api/admin/logout')return out({ok:true},200,{'set-cookie':'mswq_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});
  if(method==='POST'&&p==='/api/admin/types'){
@@ -1323,7 +1326,7 @@ async function handler(req,env){
  }
  return fail('接口不存在',404);
 }
-export default {async scheduled(controller,env){await hpScheduled(controller,env)},async fetch(req,env){
+export default {async scheduled(controller,env){await hpScheduled(controller,env);await mmScheduled(controller,env)},async fetch(req,env){
  try{
   if(!env.DB||!env.FILES)return fail('MSWQ 存储绑定未配置',503);
   return await handler(req,env);
@@ -1456,3 +1459,146 @@ const hpEscape=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 function hpReportPages(items,test=false){let good=items.filter(x=>x.ok).length,total=items.length,head=(test?'🧪 测试推送\n\n':'')+'🌐 每日网址访问检测\n共 '+total+' 个 · ✅ 正常 '+good+' · ❌ 异常 '+(total-good)+'\n检测来源：Cloudflare 云端 HTTP 请求（固定名单免检测）\n\n';if(!total)return [{text:head+'暂无已发布的收藏网址。',parse_mode:'HTML',link_preview_options:{is_disabled:true}}];let pages=[],lines=[],keys=[],len=0;function flush(){if(!lines.length)return;pages.push({text:head+lines.join('\n\n'),parse_mode:'HTML',link_preview_options:{is_disabled:true},...(keys.length?{reply_markup:{inline_keyboard:keys}}:{})});lines=[];keys=[];len=0}for(let i=0;i<items.length;i++){let e=items[i],name=String(e.name).replace(/[\r\n]+/g,' '),line=(e.ok?'✅':'❌')+' '+(i+1)+'. <b>'+hpEscape(name)+'</b> — '+(e.ok?'正常访问':'无法确认正常访问，请及时修复')+'\n<code>'+hpEscape(e.url)+'</code>\n'+hpEscape(e.reason);if(lines.length&&(len+line.length>3100||lines.length>=8))flush();lines.push(line);len+=line.length+2;if([...e.url].length<=256)keys.push([{text:'📋 复制 '+(i+1)+'. '+name.slice(0,40),copy_text:{text:e.url}}])}flush();return pages}
 async function hpSendReport(env,c,test=false){let items=await hpScan(env),pages=hpReportPages(items,test);for(const page of pages)await tgApi(c.token,'sendMessage',{chat_id:c.group,...page});return {total:items.length,ok:items.filter(x=>x.ok).length}}
 async function hpSiteScheduled(env,c,day){let claim=await env.DB.prepare("INSERT INTO mswq_hp_site_delivery(day,status,updated,detail) VALUES(?,'sending',?,'') ON CONFLICT(day) DO UPDATE SET status='sending',updated=excluded.updated,detail='' WHERE mswq_hp_site_delivery.status='failed'").bind(day,Date.now()).run();if(!claim.meta?.changes)return;try{let report=await hpSendReport(env,c);await env.DB.prepare("UPDATE mswq_hp_site_delivery SET status='sent',updated=?,detail=? WHERE day=?").bind(Date.now(),'正常 '+report.ok+' / '+report.total,day).run()}catch(e){await env.DB.prepare("UPDATE mswq_hp_site_delivery SET status='failed',updated=?,detail=? WHERE day=?").bind(Date.now(),String(e.message).slice(0,120),day).run()}}
+
+
+/* Gmail arrival notifications. Separate tables; metadata-only OAuth; no message bodies,
+   subjects, sender addresses, OTPs or attachments are read or forwarded. */
+const MM_HOOK='/api/gmail-monitor/webhook',MM_CB='/api/gmail-monitor/oauth-callback',MM_CRON='* * * * *',MM_API='/api/admin/gmail-monitor';
+const mmRun=(env,q,...args)=>env.DB.prepare(q).bind(...args).run();
+const mmOne=(env,q,...args)=>env.DB.prepare(q).bind(...args).first();
+const mmAll=async(env,q,...args)=>(await env.DB.prepare(q).bind(...args).all()).results||[];
+async function mmTables(env){await env.DB.batch([
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS mswq_mm_config (name TEXT PRIMARY KEY,sealed TEXT NOT NULL)"),
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS mswq_mm_groups (chat_id TEXT PRIMARY KEY,title TEXT NOT NULL,active INTEGER NOT NULL,updated INTEGER NOT NULL)"),
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS mswq_mm_accounts (id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,alias TEXT NOT NULL,sealed TEXT NOT NULL,cursor TEXT NOT NULL,page TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,checked INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT '待检测')"),
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS mswq_mm_oauth_state (state TEXT PRIMARY KEY,sealed TEXT NOT NULL,expires INTEGER NOT NULL)"),
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS mswq_mm_events (account_id TEXT NOT NULL,message_id TEXT NOT NULL,bot_id TEXT NOT NULL,chat_id TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(account_id,message_id))"),
+ env.DB.prepare("CREATE INDEX IF NOT EXISTS mswq_mm_pending ON mswq_mm_events(account_id,status,created)"),
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS mswq_mm_lease (id INTEGER PRIMARY KEY CHECK(id=1),expires INTEGER NOT NULL)")
+])}
+async function mmUnseal(env,s){let [iv,ct]=s.split('.');return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64url(iv)},await tgKey(env),fromBase64url(ct))))}
+async function mmConfig(env,name){const r=await mmOne(env,'SELECT sealed FROM mswq_mm_config WHERE name=?',name);return r?mmUnseal(env,r.sealed):null}
+async function mmSave(env,name,obj){await mmRun(env,'INSERT INTO mswq_mm_config(name,sealed) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET sealed=excluded.sealed',name,await tgSeal(env,obj))}
+async function mmStatus(req,env){const bot=await mmConfig(env,'bot'),oauth=await mmConfig(env,'oauth');
+ const accounts=await mmAll(env,'SELECT id,email,alias,enabled,checked,status FROM mswq_mm_accounts ORDER BY email');
+ const groups=await mmAll(env,'SELECT chat_id,title,active FROM mswq_mm_groups ORDER BY updated DESC');
+ const stats=await mmAll(env,'SELECT status,COUNT(*) n FROM mswq_mm_events GROUP BY status');
+ let online=false;if(bot){try{online=(await tgApi(bot.token,'getWebhookInfo')).url===bot.url}catch{}}
+ return {ok:true,configured:!!bot,username:bot?.username||'',online,group:bot?.group||'',groups,accounts,stats,oauth:!!oauth,redirect:new URL(MM_CB,req.url).href}
+}
+async function mmGoogleToken(form){const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(form)});let j=await r.json();if(!r.ok||!j.access_token)throw Error('Google 授权失败，请检查 OAuth 配置或重新授权');return j}
+async function mmGmail(access,path){const r=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/'+path,{headers:{Authorization:'Bearer '+access}});if(r.status===404){const e=Error('Gmail 同步记录已过期或邮件不存在');e.code=404;throw e}if(!r.ok)throw Error('Gmail API 请求失败（'+r.status+'）');return r.json()}
+async function mmSeen(env,chat,active){if(!chat||!['group','supergroup'].includes(chat.type))return;await mmRun(env,'INSERT INTO mswq_mm_groups(chat_id,title,active,updated) VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title,active=excluded.active,updated=excluded.updated',String(chat.id),String(chat.title||chat.id).slice(0,200),active?1:0,Date.now())}
+async function mmMember(bot,id){let m=await tgApi(bot.token,'getChatMember',{chat_id:id,user_id:Number(bot.botId)});return ['member','administrator','creator'].includes(m.status)||m.status==='restricted'&&m.is_member&&m.can_send_messages}
+async function mmWebhook(req,env){
+ if(req.method!=='POST')return new Response('Not found',{status:404});
+ const secret=req.headers.get('X-Telegram-Bot-Api-Secret-Token');if(!secret||secret.length>256)return new Response('Unauthorized',{status:401});
+ try{const bot=await mmConfig(env,'bot');if(!bot||!await sameSecret(secret,bot.secret))return new Response('Unauthorized',{status:401});
+ const u=await parse(req,100000),m=u.my_chat_member;
+ if(m&&String(m.new_chat_member?.user?.id)===bot.botId){const n=m.new_chat_member;await mmSeen(env,m.chat,['member','administrator','creator'].includes(n.status)||n.status==='restricted'&&n.is_member&&n.can_send_messages)}
+ else if(u.message&&['group','supergroup'].includes(u.message.chat?.type)){
+ const msg=u.message;if(msg.migrate_to_chat_id){await mmSeen(env,msg.chat,false);await mmSeen(env,{id:msg.migrate_to_chat_id,type:'supergroup',title:msg.chat.title},true)}
+ else if(/^\/register(?:@\w+)?(?:\s|$)/.test(msg.text||'')&&await mmMember(bot,String(msg.chat.id)))await mmSeen(env,msg.chat,true)
+ }
+ return new Response('OK')
+ }catch{return new Response('Retry',{status:503})}
+}
+async function mmOAuthCallback(req,env){
+ const url=new URL(req.url),state=url.searchParams.get('state')||'',code=url.searchParams.get('code')||'';
+ const back=(ok)=>new Response(null,{status:303,headers:{Location:'/admin?tab=gmail-monitor&mail_result='+(ok?'ok':'error'),'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+ if(req.method!=='GET'||!state||!code||state.length>100||code.length>3000)return back(false);
+ try{await mmTables(env);const row=await mmOne(env,'SELECT sealed,expires FROM mswq_mm_oauth_state WHERE state=?',state);
+ if(!row||row.expires<Date.now())return back(false);
+ const claim=await mmRun(env,'DELETE FROM mswq_mm_oauth_state WHERE state=?',state);if(!claim.meta?.changes)return back(false);
+ const pending=await mmUnseal(env,row.sealed),oauth=await mmConfig(env,'oauth');if(!oauth||pending.client!==oauth.client||pending.redirect!==url.origin+MM_CB)return back(false);
+ const t=await mmGoogleToken({client_id:oauth.client,client_secret:oauth.secret,grant_type:'authorization_code',code,redirect_uri:pending.redirect,code_verifier:pending.verifier});
+ if(!t.refresh_token)return back(false);
+ const profile=await mmGmail(t.access_token,'profile');if(!profile.emailAddress||!/^\d+$/.test(profile.historyId||''))return back(false);
+ let old=await mmOne(env,'SELECT id,alias FROM mswq_mm_accounts WHERE email=?',profile.emailAddress);
+ const id=old?.id||crypto.randomUUID(),alias=old?.alias||'邮箱 '+id.slice(0,6);
+ await mmRun(env,"INSERT INTO mswq_mm_accounts(id,email,alias,sealed,cursor,page,enabled,checked,status) VALUES(?,?,?,?,?,'',1,0,'待检测') ON CONFLICT(email) DO UPDATE SET sealed=excluded.sealed,cursor=excluded.cursor,page='',enabled=1,checked=0,status='待检测'",id,profile.emailAddress,alias,await tgSeal(env,{refresh:t.refresh_token}),profile.historyId);
+ return back(true)
+ }catch{return back(false)}
+}
+async function mmAdmin(req,env){await mmTables(env);
+ try{
+ if(req.method==='GET')return out(await mmStatus(req,env));
+ if(req.method!=='POST')return fail('方法不支持',405);
+ const b=await parse(req,12000),action=String(b.action||'');let bot=await mmConfig(env,'bot');
+ if(action==='connect'){
+ const token=String(b.token||'').trim();if(!/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(token))return fail('Token 格式不正确');
+ if(bot&&bot.token!==token)return fail('请先解除当前机器人绑定',409);
+ const user=await tgApi(token,'getMe'),hook=await tgApi(token,'getWebhookInfo'),url=new URL(MM_HOOK,req.url).href;
+ if(hook.url&&hook.url!==url)return fail('此机器人正在供其他服务使用，请使用独立机器人',409);
+ if(!user.can_join_groups)return fail('请在 BotFather 允许机器人加入群组');
+ const next={token,url,secret:bot?.secret||base64url(crypto.getRandomValues(new Uint8Array(32))),botId:String(user.id),username:user.username,group:bot?.group||''};
+ await mmSave(env,'bot',next);
+ try{await tgApi(token,'setWebhook',{url,secret_token:next.secret,allowed_updates:['my_chat_member','message'],max_connections:1})}catch(e){if(bot)await mmSave(env,'bot',bot);else await mmRun(env,"DELETE FROM mswq_mm_config WHERE name='bot'");throw e}
+ }else if(action==='group'){
+ if(!bot)return fail('请先绑定机器人',409);const id=String(b.group||'');
+ const g=await mmOne(env,'SELECT active FROM mswq_mm_groups WHERE chat_id=?',id);
+ if(!g?.active||!await mmMember(bot,id))return fail('机器人不在该群或无法发送消息',409);
+ bot.group=id;await mmSave(env,'bot',bot);
+ await mmRun(env,"UPDATE mswq_mm_events SET status='cancelled' WHERE status='pending' AND (chat_id<>? OR bot_id<>?)",id,bot.botId)
+ }else if(action==='group-clear'){
+ if(bot){bot.group='';await mmSave(env,'bot',bot)}await mmRun(env,"UPDATE mswq_mm_events SET status='cancelled' WHERE status='pending'")
+ }else if(action==='test'){
+ if(!bot?.group||!await mmMember(bot,bot.group))return fail('请先确认目标群',409);
+ await tgApi(bot.token,'sendMessage',{chat_id:bot.group,text:'📩 Gmail 邮件监控 · 测试提醒\n监控通知连接正常。'})
+ }else if(action==='disconnect'){
+ if(bot){const h=await tgApi(bot.token,'getWebhookInfo');if(h.url===bot.url)await tgApi(bot.token,'deleteWebhook');await mmRun(env,"DELETE FROM mswq_mm_config WHERE name='bot'");await mmRun(env,'DELETE FROM mswq_mm_groups');await mmRun(env,"UPDATE mswq_mm_events SET status='cancelled' WHERE status='pending'")}
+ }else if(action==='oauth'){
+ const client=String(b.client||'').trim(),secret=String(b.secret||'').trim();
+ if(!/^[A-Za-z0-9_.-]+\.apps\.googleusercontent\.com$/.test(client)||!secret||secret.length>300)return fail('请输入有效的 OAuth 客户端 ID 和密钥');
+ if(await mmOne(env,'SELECT id FROM mswq_mm_accounts LIMIT 1'))return fail('已有绑定邮箱，修改 OAuth 凭据前需先解绑这些邮箱',409);
+ await mmSave(env,'oauth',{client,secret})
+ }else if(action==='authorize'){
+ const oauth=await mmConfig(env,'oauth');if(!oauth)return fail('请先配置 Google OAuth',409);
+ if(!bot?.group)return fail('请先确认目标群组',409);
+ const state=base64url(crypto.getRandomValues(new Uint8Array(32))),verifier=base64url(crypto.getRandomValues(new Uint8Array(48))),challenge=base64url(await digest(verifier)),redirect=new URL(MM_CB,req.url).href;
+ await mmRun(env,'DELETE FROM mswq_mm_oauth_state WHERE expires<?',Date.now());
+ await mmRun(env,'INSERT INTO mswq_mm_oauth_state(state,sealed,expires) VALUES(?,?,?)',state,await tgSeal(env,{verifier,redirect,client:oauth.client}),Date.now()+600000);
+ const u=new URL('https://accounts.google.com/o/oauth2/v2/auth');u.search=new URLSearchParams({client_id:oauth.client,redirect_uri:redirect,response_type:'code',scope:'https://www.googleapis.com/auth/gmail.metadata',access_type:'offline',prompt:'consent select_account',state,code_challenge:challenge,code_challenge_method:'S256'}).toString();return out({ok:true,url:u.href})
+ }else if(['alias','pause','resume','remove'].includes(action)){
+ const id=String(b.id||'');const a=await mmOne(env,'SELECT id FROM mswq_mm_accounts WHERE id=?',id);if(!a)return fail('邮箱不存在',404);
+ if(action==='alias'){const alias=String(b.alias||'').trim();if(!alias||alias.length>60||/[\r\n]/.test(alias))return fail('备注应为 1–60 个字符');await mmRun(env,'UPDATE mswq_mm_accounts SET alias=? WHERE id=?',alias,id)}
+ if(action==='pause')await mmRun(env,"UPDATE mswq_mm_accounts SET enabled=0,status='已暂停' WHERE id=?",id);
+ if(action==='resume')await mmRun(env,"UPDATE mswq_mm_accounts SET enabled=1,checked=0,status='待检测' WHERE id=?",id);
+ if(action==='remove')await env.DB.batch([env.DB.prepare('DELETE FROM mswq_mm_events WHERE account_id=?').bind(id),env.DB.prepare('DELETE FROM mswq_mm_accounts WHERE id=?').bind(id)]);
+ }else return fail('无效操作');
+ return out(await mmStatus(req,env))
+ }catch(e){return fail(/^Telegram |^Google /.test(e.message)?e.message:'邮件监控配置失败，请检查服务器及授权配置',502)}
+}
+function mmCategory(labels){const l=new Set(labels||[]);if(l.has('DRAFT')||l.has('SENT')&&!l.has('INBOX')&&!l.has('SPAM'))return '';if(l.has('SPAM'))return '垃圾邮件';if(l.has('CATEGORY_PROMOTIONS'))return '广告促销';if(l.has('CATEGORY_SOCIAL'))return '社交邮件';if(l.has('CATEGORY_UPDATES'))return '系统通知';if(l.has('CATEGORY_FORUMS'))return '论坛邮件';if(l.has('TRASH'))return '已移入垃圾箱';return l.has('INBOX')?'普通邮件':'其他新邮件（含自动归档）'}
+async function mmSyncAccount(env,oauth,bot,a){
+ let access;
+ try{
+ const sec=await mmUnseal(env,a.sealed),t=await mmGoogleToken({client_id:oauth.client,client_secret:oauth.secret,refresh_token:sec.refresh,grant_type:'refresh_token'});access=t.access_token;
+ const params=new URLSearchParams({startHistoryId:a.cursor,historyTypes:'messageAdded',maxResults:'100'});if(a.page)params.set('pageToken',a.page);
+ let h;try{h=await mmGmail(access,'history?'+params)}catch(e){if(e.code===404){await mmRun(env,"UPDATE mswq_mm_accounts SET enabled=0,status='同步游标已过期，请重新授权',checked=? WHERE id=?",Date.now(),a.id);return}throw e}
+ const ids=[...new Set((h.history||[]).flatMap(x=>(x.messagesAdded||[]).map(y=>y.message?.id)).filter(x=>typeof x==='string'))];
+ for(let i=0;i<ids.length;i+=70){await env.DB.batch(ids.slice(i,i+70).map(id=>env.DB.prepare("INSERT OR IGNORE INTO mswq_mm_events(account_id,message_id,bot_id,chat_id,status,created,updated) VALUES(?,?,?,?,'pending',?,?)").bind(a.id,id,bot.botId,bot.group,Date.now(),Date.now())))}
+ await mmRun(env,'UPDATE mswq_mm_accounts SET cursor=?,page=?,checked=?,status=? WHERE id=? AND cursor=? AND page=?',h.nextPageToken?a.cursor:(h.historyId||a.cursor),h.nextPageToken||'',Date.now(),'正常',a.id,a.cursor,a.page);
+ const pending=await mmAll(env,"SELECT message_id,bot_id,chat_id FROM mswq_mm_events WHERE account_id=? AND status='pending' ORDER BY created LIMIT 3",a.id);
+ for(const ev of pending){
+ const current=await mmConfig(env,'bot');if(!current?.group||current.group!==ev.chat_id||current.botId!==ev.bot_id){await mmRun(env,"UPDATE mswq_mm_events SET status='cancelled' WHERE account_id=? AND message_id=?",a.id,ev.message_id);continue}
+ const active=await mmOne(env,'SELECT active FROM mswq_mm_groups WHERE chat_id=?',current.group);if(!active?.active)break;
+ let m;try{m=await mmGmail(access,'messages/'+encodeURIComponent(ev.message_id)+'?format=minimal&fields=id,labelIds')}catch(e){if(e.code!==404)throw e}
+ const category=m?mmCategory(m.labelIds):'新邮件（已不存在）';
+ if(!category){await mmRun(env,"UPDATE mswq_mm_events SET status='skipped',updated=? WHERE account_id=? AND message_id=?",Date.now(),a.id,ev.message_id);continue}
+ const claim=await mmRun(env,"UPDATE mswq_mm_events SET status='sending',updated=? WHERE account_id=? AND message_id=? AND status='pending' AND EXISTS(SELECT 1 FROM mswq_mm_accounts WHERE id=? AND enabled=1)",Date.now(),a.id,ev.message_id,a.id);if(!claim.meta?.changes)continue;
+ let result='uncertain';
+ try{const r=await fetch('https://api.telegram.org/bot'+current.token+'/sendMessage',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:current.group,text:'📩 收到新邮件\n邮箱备注：'+a.alias+'\n邮件类型：'+category+'\n检测时间：'+new Date().toLocaleString('zh-CN',{timeZone:'America/New_York'})+'（纽约时间）\n请在 Gmail 内查看。'})});const j=await r.json();if(j.ok)result='sent';else if(r.status===429||r.status===403||r.status===400)result='pending'}catch{}
+ await mmRun(env,'UPDATE mswq_mm_events SET status=?,updated=? WHERE account_id=? AND message_id=?',result,Date.now(),a.id,ev.message_id);if(result!=='sent')break
+ }
+ }catch(e){await mmRun(env,'UPDATE mswq_mm_accounts SET checked=?,status=? WHERE id=?',Date.now(),String(e.message||'同步失败').slice(0,100),a.id)}
+}
+async function mmScheduled(controller,env){if(controller.cron!==MM_CRON)return;
+ try{await mmTables(env);let bot=await mmConfig(env,'bot'),oauth=await mmConfig(env,'oauth');if(!bot?.group||!oauth)return;
+ const now=Date.now(),lease=await mmRun(env,'INSERT INTO mswq_mm_lease(id,expires) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET expires=excluded.expires WHERE mswq_mm_lease.expires<?',now+55000,now);if(!lease.meta?.changes)return;
+ let g=await mmOne(env,'SELECT active FROM mswq_mm_groups WHERE chat_id=?',bot.group);if(!g?.active)return;
+ for(const a of await mmAll(env,'SELECT * FROM mswq_mm_accounts WHERE enabled=1 ORDER BY checked ASC LIMIT 2'))await mmSyncAccount(env,oauth,bot,a);
+ await mmRun(env,"UPDATE mswq_mm_events SET status='uncertain' WHERE status='sending' AND updated<?",Date.now()-300000);
+ await mmRun(env,"DELETE FROM mswq_mm_events WHERE status IN ('sent','skipped','cancelled') AND updated<?",Date.now()-90*86400000);
+ }catch{console.error('Gmail notification task failed')}
+}
