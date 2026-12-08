@@ -14,6 +14,7 @@ const thumbCover=url=>String(url||'').replace(/^\/api\/icon\/([a-f0-9-]{36})$/i,
 const imgThumb=(kind,id,original)=>'<img src="'+esc(thumbUrl(kind,id))+'" data-thumb-fallback="'+esc(original)+'" loading="lazy" decoding="async" alt="">';
 document.addEventListener('error',e=>{
  const img=e.target;
+ if(img instanceof HTMLImageElement&&img.hasAttribute('data-html-icon-fallback')){img.remove();return;}
  if(img instanceof HTMLImageElement&&img.dataset.thumbFallback){
   img.src=img.dataset.thumbFallback;delete img.dataset.thumbFallback;
  }
@@ -959,7 +960,7 @@ function htmlFilesHtml(){
   const inUse=used(a.id),published=inUse.filter(x=>x.status==='published').length;
   const linked=inUse.length?'<span class="html-manager-tag">已关联 '+inUse.length+' 个卡片'+(published?' · 已发布 '+published+' 个':'')+'</span>':'<span class="html-manager-tag muted">尚未关联卡片</span>';
   return '<div class="html-manager-item asset-card" data-html-name="'+esc(a.name.toLocaleLowerCase())+'" data-html-id="'+esc(a.id)+'">'+
-    '<div class="html-manager-item-main"><div class="html-manager-icon">▤</div><div class="html-manager-text"><strong title="'+esc(a.name)+'">'+esc(a.name)+'</strong>'+
+    '<div class="html-manager-item-main"><div class="html-manager-icon" style="position:relative;overflow:hidden">▤<img data-html-icon-fallback src="/api/asset/html-icon/'+esc(a.id)+'" loading="lazy" decoding="async" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--panel,#222)"></div><div class="html-manager-text"><strong title="'+esc(a.name)+'">'+esc(a.name)+'</strong>'+
     '<div class="muted tiny">'+Math.ceil(a.size/1024)+' KB · 上传于 '+esc(fmt(a.created_at)||'未知日期')+'</div><div>'+linked+'</div></div></div>'+
     '<div class="flex html-manager-buttons" style="flex-wrap:wrap">'+
     '<button class="btn sm" data-pkg="details" data-id="'+esc(a.id)+'">查看文件</button>'+
@@ -967,6 +968,8 @@ function htmlFilesHtml(){
     '<a class="btn sm" target="_blank" rel="noopener noreferrer" href="'+htmlUrl(a.id)+'">预览网页 ↗</a>'+
     '<button class="btn sm" data-pkg="source" data-id="'+esc(a.id)+'">下载 HTML</button>'+
     '<button class="btn sm green" data-pkg="download" data-id="'+esc(a.id)+'">打包下载 ZIP</button>'+
+    '<button class="btn sm green" data-pkg="replace-html" data-id="'+esc(a.id)+'">替换 HTML</button>'+
+    '<button class="btn sm" data-pkg="replace-icon" data-id="'+esc(a.id)+'">替换图标</button>'+
     '<button class="btn sm" data-pkg="rename" data-id="'+esc(a.id)+'">重命名</button>'+
     '<button class="btn sm" data-action="new-html-card" data-id="'+esc(a.id)+'">添加前台卡片</button>'+
     '<button class="btn sm" data-action="copy-html-asset" data-id="'+esc(a.id)+'">复制链接</button>'+
@@ -1125,6 +1128,14 @@ async function loadMediaList(kind,force=false){
  try{return await state.pending}finally{state.pending=null}
 }
 async function loadAssets(force=false){return loadMediaList('assets',force)}
+document.addEventListener('mswq-html-replaced',e=>{
+ const r=e.detail;if(!r?.id||!S.admin)return;
+ if(typeof r.size==='number')S.assets=S.assets.map(a=>a.id===r.id?{...a,size:r.size}:a);
+ if(r.coverUrl)S.items=S.items.map(x=>x.kind==='html'&&x.content?.htmlAssetId===r.id&&x.thumbnail!==r.coverUrl?{...x,thumbnail:r.coverUrl,version:x.version+1}:x);
+ discardAdminPanelCache('assets');
+ if(S.tab==='html-files')adminRender();
+ void loadAssets(true).catch(err=>console.warn('HTML metadata refresh:',err.message));
+});
 async function loadIcons(force=false){return loadMediaList('icons',force)}
 async function loadIpAccess(){const x=await api('/api/admin/ip-access');S.ipAccess=x}
 async function reorderCategory(source,target,step=0){

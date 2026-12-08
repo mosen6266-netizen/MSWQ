@@ -762,6 +762,13 @@ async function handler(req,env){
   ]);
   return row?out({ok:true,item:resolvedItemSubgroup(record(row),settings)}):fail('页面不存在或尚未发布',404);
  }
+ const htmlCover=p.match(/^\/api\/asset\/html-icon\/([a-f0-9-]{36})$/i);
+ if(htmlCover&&['GET','HEAD'].includes(method)&&HTML_PACKAGE_UUID.test(htmlCover[1])){
+  const obj=await env.FILES.get('html-tool-icons/'+htmlCover[1]);
+  const mime=obj?.httpMetadata?.contentType||'';
+  if(!obj||!imageMime(mime))return fail('尚未设置 HTML 图标',404);
+  return new Response(method==='HEAD'?null:obj.body,{headers:{'content-type':mime,'cache-control':'private, no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox"}});
+ }
  if(['GET','HEAD'].includes(method)&&p.startsWith('/api/asset/'))return serveAsset(env,p.split('/').pop(),req);
  if(['GET','HEAD'].includes(method)&&p.startsWith('/api/icon/'))return iconFile(env,p.split('/').pop(),req);
  if(method==='POST'&&p==='/api/admin/login'){
@@ -1220,6 +1227,73 @@ async function handler(req,env){
   return out({ok:true,id,entry,totalSize:total,count:body.files.length,url:htmlAssetLink(id),replaced:!!old});
  }
 
+
+ // Replace one existing HTML entry or resource without creating another asset or card.
+ const replaceHtml=p.match(/^\/api\/admin\/html-replace\/([a-f0-9-]{36})$/i);
+ if(replaceHtml&&method==='POST'&&HTML_PACKAGE_UUID.test(replaceHtml[1])){
+  const id=replaceHtml[1],kind=url.searchParams.get('kind')||'';
+  if(!['html','resource','cover'].includes(kind))return fail('替换类型不合法',400);
+  const row=await env.DB.prepare('SELECT id,name,mime,size,key FROM assets WHERE id=?').bind(id).first();
+  if(row?.mime!=='text/html')return fail('HTML 文件不存在',404);
+  const limit=kind==='html'?35000000:12000000;
+  if(Number(req.headers.get('content-length')||0)>limit)return fail('文件超过大小限制',413);
+  const bytes=await req.arrayBuffer();
+  if(!bytes.byteLength||bytes.byteLength>limit)return fail('文件为空或超过大小限制',413);
+  const mime=(req.headers.get('content-type')||'').split(';')[0].toLowerCase();
+  if(kind==='html'){
+   const start=new TextDecoder().decode(bytes.slice(0,8192)),end=new TextDecoder().decode(bytes.slice(-8192));
+   if(mime!=='text/html'||!/<html[\s>]/i.test(start)||!/<\/html\s*>/i.test(end))return fail('请选择完整的 HTML 文件',400);
+  }
+  if(kind==='cover'){
+   if(!imageMime(mime))return fail('卡片图标只支持 PNG、JPG、WEBP、GIF',415);
+   // A per-tool cover does not overwrite an icon shared by unrelated cards.
+   const coverUrl='/api/asset/html-icon/'+id;
+   await env.FILES.put('html-tool-icons/'+id,bytes,{httpMetadata:{contentType:mime}});
+   await env.DB.prepare("UPDATE items SET thumbnail=?,version=version+1 WHERE kind='html' AND json_valid(content) AND json_extract(content,'$.htmlAssetId')=? AND COALESCE(thumbnail,'')<>?").bind(coverUrl,id,coverUrl).run();
+   return out({ok:true,id,coverUrl});
+  }
+  const manifestKey=htmlPackageManifestKey(id),manifestObject=await env.FILES.get(manifestKey);
+  const expectedVersion=url.searchParams.get('version')||'';
+  if(!manifestObject){
+   if(kind!=='html')return fail('独立 HTML 没有可替换的外部图片资源',400);
+   if(expectedVersion)return fail('工具已更新，请重新打开替换窗口',409);
+   if(row.key!==id)return fail('该旧版文件使用特殊存储，请先使用完整工具包替换',409);
+   const old=await env.FILES.head(id);
+   if(!old)return fail('原 HTML 文件不存在',404);
+   const saved=await env.FILES.put(id,bytes,{httpMetadata:{contentType:'text/html'},onlyIf:{etagMatches:old.etag}});
+   if(!saved)return fail('文件已被其他操作更新，请重试',409);
+   await env.DB.prepare('UPDATE assets SET size=? WHERE id=? AND key=?').bind(bytes.byteLength,id,id).run();
+   return out({ok:true,id,size:bytes.byteLength});
+  }
+  let m;try{m=JSON.parse(await manifestObject.text())}catch{return fail('工具包清单损坏，未替换',409)}
+  if(!m||!HTML_PACKAGE_UUID.test(m.version)||!m.files||!Object.hasOwn(m.files,m.entry)||expectedVersion!==m.version)return fail('工具包已更新，请重新打开替换窗口',409);
+  const path=kind==='html'?m.entry:htmlPackagePath(url.searchParams.get('path')||'');
+  if(!path||!Object.hasOwn(m.files,path))return fail('原文件不存在',404);
+  const oldFile=m.files[path],fileMime=htmlPackageMime(path);
+  if(kind==='resource'&&(!fileMime.startsWith('image/')||mime!==fileMime))return fail('请选择与原图标相同格式的图片',415);
+  if(kind==='html'&&fileMime!=='text/html')return fail('工具包入口不是 HTML',409);
+  const total=Object.values(m.files).reduce((sum,f)=>sum+Number(f.size||0),0)-Number(oldFile.size||0)+bytes.byteLength;
+  if(total>150000000)return fail('工具包总容量不能超过 150MB',413);
+  const version=crypto.randomUUID(),key=htmlPackageFileKey(id,version,path);
+  await env.FILES.put(key,bytes,{httpMetadata:{contentType:fileMime}});
+  const next={...m,version,previousVersion:m.version,updatedAt:iso(),archiveKey:'',
+   files:{...m.files,[path]:{...oldFile,key,size:bytes.byteLength,mime:fileMime}}};
+  // The manifest is the live pointer: unchanged paths keep their existing keys.
+  const committed=await env.FILES.put(manifestKey,JSON.stringify(next),{httpMetadata:{contentType:'application/json'},onlyIf:{etagMatches:manifestObject.etag}});
+  if(!committed){await env.FILES.delete(key);return fail('工具包已被其他操作更新，请重试',409)}
+  if(kind==='html'){
+   try{
+    const updated=await env.DB.prepare('UPDATE assets SET size=?,key=? WHERE id=? AND key=?').bind(bytes.byteLength,key,id,row.key).run();
+    if(updated.meta?.changes!==1)throw Error('asset changed');
+   }catch(e){
+    // Restore the previous manifest only if no other update has occurred.
+    await env.FILES.put(manifestKey,JSON.stringify(m),{httpMetadata:{contentType:'application/json'},onlyIf:{etagMatches:committed.etag}});
+    throw e;
+   }
+  }
+  return out({ok:true,id,version,size:kind==='html'?bytes.byteLength:row.size});
+ }
+
  // Only manifest-listed files of the active version may be downloaded.
  const packageFile=p.match(/^\/api\/admin\/html-packages\/([a-f0-9-]{36})\/file$/i);
  if(packageFile&&method==='GET'&&HTML_PACKAGE_UUID.test(packageFile[1])){
@@ -1312,7 +1386,7 @@ async function handler(req,env){
     cursor=listed.truncated?listed.cursor:undefined;
    }while(cursor);
   }
-  await Promise.all([env.FILES.delete(row.key),env.FILES.delete(THUMB_PREFIX+'assets/'+id+'.webp')]);
+  await Promise.all([env.FILES.delete(row.key),env.FILES.delete(THUMB_PREFIX+'assets/'+id+'.webp'),...(row.mime==='text/html'?[env.FILES.delete('html-tool-icons/'+id)]:[])]);
   // Older standalone HTML versions might still exist at the legacy UUID key.
   if(bundle&&row.key!==id)await env.FILES.delete(id);
   await env.DB.prepare('DELETE FROM assets WHERE id=?').bind(id).run();

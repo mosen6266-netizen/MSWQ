@@ -167,6 +167,62 @@ async function rename(id){
  await call('/api/admin/assets/'+encodeURIComponent(id),{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({name:next})});
  const btn=$('[data-action="tab"][data-id="html-files"]');btn?.click();
 }
+
+let replacing=null;
+async function replaceDialog(id,kind){
+ const info=await getPackage(id);
+ replacing={id,kind,info};
+ const images=(info?.files||[]).filter(f=>String(f.mime).startsWith('image/'));
+ const opts=images.map(f=>'<option value="'+esc(f.path)+'" data-mime="'+esc(f.mime)+'">'+esc(f.path)+'</option>').join('');
+ const isHtml=kind==='html';
+ modal('<h2>'+(isHtml?'替换 HTML':'替换图标')+'</h2><p><strong>'+esc(filename(id))+'</strong></p>'+
+  '<p class="muted">保持原工具 ID、直达链接和已有卡片，不需要重新发布。'+(isHtml?'仅替换入口 HTML，保留其他资源。':'可单独替换卡片封面，或工具包内指定的图片。')+'</p>'+
+  (isHtml?'':'<div class="field"><label>图标位置</label><select id="mswqReplaceIconKind"><option value="cover">前台卡片图标（所有关联卡片）</option>'+(images.length?'<option value="resource">HTML 网页内部的图片 / 图标资源</option>':'')+'</select></div>'+
+   '<div id="mswqReplaceResourceField" class="field" hidden><label>原资源路径（保留原文件名）</label><select id="mswqReplaceResource">'+opts+'</select><p class="muted small">新图标须与原文件格式相同，其他资源不变。</p></div>')+
+  '<div class="field"><label>选择新文件</label><input id="mswqReplaceFile" type="file" accept="'+(isHtml?'.html,.htm,text/html':'.png,.jpg,.jpeg,.webp,.gif')+'"></div>'+
+  '<p id="mswqReplaceStatus" class="muted small" role="status"></p>'+
+  '<div class="flex end"><button class="btn green" data-pkg="replace-save">确认替换并同步</button><button class="btn" data-pkg="close">取消</button></div>');
+}
+function updateReplaceInput(){
+ const select=$('#mswqReplaceIconKind'),resource=$('#mswqReplaceResource'),file=$('#mswqReplaceFile'),field=$('#mswqReplaceResourceField');
+ if(!select||!file)return;
+ const internal=select.value==='resource';
+ if(field)field.hidden=!internal;
+ file.accept=internal?'.'+(resource?.value.split('.').pop()||'png'):'.png,.jpg,.jpeg,.webp,.gif';
+ file.value='';
+}
+async function saveReplacement(button){
+ if(!replacing)throw Error('请重新打开替换窗口');
+ const {id,kind,info}=replacing,file=$('#mswqReplaceFile')?.files?.[0];
+ if(!file)throw Error('请选择替换文件');
+ const mode=kind==='html'?'html':$('#mswqReplaceIconKind')?.value||'cover';
+ let mime,path='';
+ if(mode==='html'){
+  if(!/\.html?$/i.test(file.name))throw Error('请选择 HTML 文件');
+  mime='text/html';
+ }else if(mode==='resource'){
+  const field=$('#mswqReplaceResource');
+  path=field?.value||'';
+  mime=field?.selectedOptions[0]?.dataset.mime||'';
+  const ext=s=>s.split('.').pop().toLowerCase().replace(/^jpeg$/,'jpg');
+  if(!path||!mime||ext(path)!==ext(file.name))throw Error('新图标格式须与原资源一致');
+ }else{
+  mime=({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'})[file.name.split('.').pop().toLowerCase()];
+  if(!mime)throw Error('请选择 PNG、JPG、WEBP 或 GIF 图标');
+ }
+ const limit=mode==='html'?35000000:12000000;
+ if(!file.size||file.size>limit)throw Error('文件为空或超过大小限制');
+ const status=$('#mswqReplaceStatus');
+ button.disabled=true;if(status)status.textContent='正在替换…';
+ try{
+  const q=new URLSearchParams({kind:mode,version:info?.version||'',path});
+  const result=await call('/api/admin/html-replace/'+encodeURIComponent(id)+'?'+q,{method:'POST',headers:{'content-type':mime},body:file});
+  replacing=null;
+  document.dispatchEvent(new CustomEvent('mswq-html-replaced',{detail:result}));
+  modal('<h2>替换成功</h2><p>已同步，无需重新发布或添加卡片。原直达链接保持不变。</p><div class="flex end"><a class="btn" href="'+direct(id)+'" target="_blank" rel="noopener noreferrer">打开原链接</a><button class="btn green" data-pkg="close">完成</button></div>');
+ }catch(e){if(status)status.textContent=e.message;button.disabled=false;throw e;}
+}
+
 async function details(id){
  const info=await getPackage(id);
  if(!info){
@@ -202,7 +258,10 @@ document.addEventListener('click',async ev=>{
   if(action==='file-source')await source(id,b.dataset.file);
   if(action==='download')await zipDownload(id,b);
   if(action==='rename')await rename(id);
-  if(action==='close')$('#mswqPkgDialog')?.remove();
+  if(action==='replace-html')await replaceDialog(id,'html');
+  if(action==='replace-icon')await replaceDialog(id,'icon');
+  if(action==='replace-save')await saveReplacement(b);
+  if(action==='close'){replacing=null;$('#mswqPkgDialog')?.remove();}
   if(action==='copy'){await navigator.clipboard.writeText(direct(id));b.textContent='链接已复制';}
   if(action==='add-card'){
    $('#mswqPkgDialog')?.remove();
@@ -222,6 +281,7 @@ document.addEventListener('input',e=>{
  const label=$('#mswqHtmlCount');if(label)label.textContent='匹配 '+visible+' 个 HTML 文件';
 },true);
 document.addEventListener('change',e=>{
+ if(e.target.id==='mswqReplaceIconKind'||e.target.id==='mswqReplaceResource')updateReplaceInput();
  if(e.target.id==='mswqPkgZip'||e.target.id==='mswqPkgFolder'){
   prepared=null;const other=e.target.id==='mswqPkgZip'?'#mswqPkgFolder':'#mswqPkgZip';
   if(e.target.files?.length&&$(other))$(other).value='';
