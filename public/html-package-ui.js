@@ -175,40 +175,41 @@ async function replaceDialog(id,kind){
  const images=(info?.files||[]).filter(f=>String(f.mime).startsWith('image/'));
  const opts=images.map(f=>'<option value="'+esc(f.path)+'" data-mime="'+esc(f.mime)+'">'+esc(f.path)+'</option>').join('');
  const isHtml=kind==='html';
- modal('<h2>'+(isHtml?'替换 HTML':'替换图标')+'</h2><p><strong>'+esc(filename(id))+'</strong></p>'+
-  '<p class="muted">保持原工具 ID、直达链接和已有卡片，不需要重新发布。'+(isHtml?'仅替换入口 HTML，保留其他资源。':'可单独替换卡片封面，或工具包内指定的图片。')+'</p>'+
-  (isHtml?'':'<div class="field"><label>图标位置</label><select id="mswqReplaceIconKind"><option value="cover">前台卡片图标（所有关联卡片）</option>'+(images.length?'<option value="resource">HTML 网页内部的图片 / 图标资源</option>':'')+'</select></div>'+
-   '<div id="mswqReplaceResourceField" class="field" hidden><label>原资源路径（保留原文件名）</label><select id="mswqReplaceResource">'+opts+'</select><p class="muted small">新图标须与原文件格式相同，其他资源不变。</p></div>')+
+ if(!isHtml&&!images.length){
+  replacing=null;
+  modal('<h2>替换图标资源</h2><p>此 HTML 没有保存可独立替换的图片资源。请使用含原 HTML 和图片文件的完整工具包上传或替换。</p><p class="muted small">不会更改前台卡片图标。</p><div class="flex end"><button class="btn" data-pkg="close">关闭</button></div>');return;
+ }
+ modal('<h2>'+(isHtml?'替换 HTML':'替换图标资源')+'</h2><p><strong>'+esc(filename(id))+'</strong></p>'+
+  '<p class="muted">保持原工具 ID、直达链接和已有卡片，不需要重新发布。'+(isHtml?'仅替换入口 HTML，保留其他资源。':'仅替换 HTML 工具包内部引用的原图片文件，不更改前台卡片图标。')+'</p>'+
+  (isHtml?'':'<div id="mswqReplaceResourceField" class="field"><label>选择要替换的原图片资源路径（保留原文件名）</label><select id="mswqReplaceResource">'+opts+'</select><p class="muted small">新图片的格式须与原文件一致，原路径、文件名及其他资源均保持不变。</p></div>')+
   '<div class="field"><label>选择新文件</label><input id="mswqReplaceFile" type="file" accept="'+(isHtml?'.html,.htm,text/html':'.png,.jpg,.jpeg,.webp,.gif')+'"></div>'+
   '<p id="mswqReplaceStatus" class="muted small" role="status"></p>'+
   '<div class="flex end"><button class="btn green" data-pkg="replace-save">确认替换并同步</button><button class="btn" data-pkg="close">取消</button></div>');
+ if(!isHtml)updateReplaceInput();
 }
 function updateReplaceInput(){
- const select=$('#mswqReplaceIconKind'),resource=$('#mswqReplaceResource'),file=$('#mswqReplaceFile'),field=$('#mswqReplaceResourceField');
- if(!select||!file)return;
- const internal=select.value==='resource';
- if(field)field.hidden=!internal;
- file.accept=internal?'.'+(resource?.value.split('.').pop()||'png'):'.png,.jpg,.jpeg,.webp,.gif';
+ const resource=$('#mswqReplaceResource'),file=$('#mswqReplaceFile');
+ if(!resource||!file)return;
+ const ext=resource.value.split('.').pop().toLowerCase();
+ file.accept=(ext==='jpg'||ext==='jpeg')?'.jpg,.jpeg':'.'+ext;
  file.value='';
 }
 async function saveReplacement(button){
  if(!replacing)throw Error('请重新打开替换窗口');
  const {id,kind,info}=replacing,file=$('#mswqReplaceFile')?.files?.[0];
  if(!file)throw Error('请选择替换文件');
- const mode=kind==='html'?'html':$('#mswqReplaceIconKind')?.value||'cover';
+ const mode=kind==='html'?'html':'resource';
  let mime,path='';
  if(mode==='html'){
   if(!/\.html?$/i.test(file.name))throw Error('请选择 HTML 文件');
   mime='text/html';
- }else if(mode==='resource'){
+ }else{
   const field=$('#mswqReplaceResource');
   path=field?.value||'';
   mime=field?.selectedOptions[0]?.dataset.mime||'';
   const ext=s=>s.split('.').pop().toLowerCase().replace(/^jpeg$/,'jpg');
   if(!path||!mime||ext(path)!==ext(file.name))throw Error('新图标格式须与原资源一致');
- }else{
-  mime=({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'})[file.name.split('.').pop().toLowerCase()];
-  if(!mime)throw Error('请选择 PNG、JPG、WEBP 或 GIF 图标');
+
  }
  const limit=mode==='html'?35000000:12000000;
  if(!file.size||file.size>limit)throw Error('文件为空或超过大小限制');
@@ -281,7 +282,7 @@ document.addEventListener('input',e=>{
  const label=$('#mswqHtmlCount');if(label)label.textContent='匹配 '+visible+' 个 HTML 文件';
 },true);
 document.addEventListener('change',e=>{
- if(e.target.id==='mswqReplaceIconKind'||e.target.id==='mswqReplaceResource')updateReplaceInput();
+ if(e.target.id==='mswqReplaceResource')updateReplaceInput();
  if(e.target.id==='mswqPkgZip'||e.target.id==='mswqPkgFolder'){
   prepared=null;const other=e.target.id==='mswqPkgZip'?'#mswqPkgFolder':'#mswqPkgZip';
   if(e.target.files?.length&&$(other))$(other).value='';
