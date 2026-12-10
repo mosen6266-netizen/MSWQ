@@ -612,8 +612,21 @@ function adminRender(){
  root.querySelector('.admin-layout').dataset.activeTab=S.tab;
 }
 
-function tgPanel(){let s=S.tgStatus||{},desc=s.error?'状态查询失败：'+s.error:s.active?'已连接 · @'+s.username:s.configured?'已保存，Webhook 未连接':'尚未绑定机器人';return row('Telegram 计算助手','单独管理，不影响现有机器人。Token 仅在服务端加密保存。','<div class="notice">'+esc(desc)+'</div><div class="field" style="margin-top:18px"><label>机器人 Token</label><input id="tgToken" type="password" autocomplete="new-password" placeholder="粘贴 BotFather 提供的 Token"></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="tg-connect">保存并启用</button><button class="btn" data-action="tg-refresh">刷新状态</button>'+(s.configured?'<button class="btn" data-action="tg-stop">停用机器人</button>':'')+(s.active&&/^[A-Za-z0-9_]+$/.test(s.username||'')?'<a class="btn" target="_blank" rel="noopener" href="https://t.me/'+esc(s.username)+'">打开机器人 ↗</a>':'')+'</div>')+row('固定底部菜单','私聊发送 /start 即可使用','<div class="flex" style="flex-wrap:wrap"><span class="btn">💰 工资计算器</span><span class="btn">📊 百分比计算器</span><span class="btn">🇺🇸 美国工作日</span><span class="btn">🇩🇪 德国工作日</span><span class="btn">📅 节假日提醒</span></div><p class="muted small">自动使用纽约 / 柏林日期；德国支持全国及州级假日。仅管理员可配置。</p>')}
-async function tgLoad(){try{S.tgStatus=await api('/api/admin/telegram-calculator')}catch(e){S.tgStatus={error:e.message}}}
+function tgPanel(){let s=S.tgStatus||{},desc=s.error?'状态查询失败：'+s.error:s.active?'已连接 · @'+s.username:s.configured?'已保存，Webhook 未连接':'尚未绑定机器人';return row('Telegram 计算助手','单独管理，不影响现有机器人。Token 仅在服务端加密保存。','<div class="notice">'+esc(desc)+'</div><div class="field" style="margin-top:18px"><label>机器人 Token</label><input id="tgToken" type="password" autocomplete="new-password" placeholder="粘贴 BotFather 提供的 Token"></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="tg-connect">保存并启用</button><button class="btn" data-action="tg-refresh">刷新状态</button>'+(s.configured?'<button class="btn" data-action="tg-stop">停用机器人</button>':'')+(s.active&&/^[A-Za-z0-9_]+$/.test(s.username||'')?'<a class="btn" target="_blank" rel="noopener" href="https://t.me/'+esc(s.username)+'">打开机器人 ↗</a>':'')+'</div>')+row('固定底部菜单','私聊发送 /start 即可使用','<div class="flex" style="flex-wrap:wrap"><span class="btn">💰 工资计算器</span><span class="btn">📊 百分比计算器</span><span class="btn">🇺🇸 美国工作日</span><span class="btn">🇩🇪 德国工作日</span><span class="btn">📅 节假日提醒</span><span class="btn">🛡 IP 白名单</span></div><p class="muted small">自动使用纽约 / 柏林日期；德国支持全国及州级假日。仅管理员可配置。</p>')+tgIpPanel()}
+function tgIpPanel(){
+ const b=S.tgIpStatus||{};
+ let body='<p class="muted small">使用上方现有计算助手，无需新 Token。仅绑定的 Telegram 管理员可使用 IP 白名单按钮。</p>';
+ if(b.error)body+='<div class="notice">'+esc(b.error)+'</div>';
+ else if(!b.configured)body+='<div class="notice">请先启用上方计算助手。</div>';
+ else{
+  body+='<div class="notice">'+(b.ownerBound?'管理员已绑定':'管理员尚未绑定')+'</div>';
+  if(!b.ownerBound&&b.pairCode)body+='<div class="field"><label>复制命令并私发给现有机器人（10 分钟有效）</label><input id="tgIpPairCode" readonly value="/ipbind '+esc(b.pairCode)+'"><button class="btn sm" data-action="tgip-copy">复制配对命令</button></div>';
+  body+='<div class="flex" style="flex-wrap:wrap;gap:8px"><button class="btn green" data-action="tgip-pair">'+(b.ownerBound?'重新绑定管理员':'生成配对命令')+'</button><button class="btn" data-action="tgip-refresh">刷新绑定状态</button>'+(b.ownerBound?'<button class="btn danger" data-action="tgip-disable">解除 IP 管理员绑定</button>':'')+'</div>';
+ }
+ return row('IP 白名单权限','绑定后在 Telegram 计算助手中点击 IP 白名单即可发送任意包含 IP 的文字。',body);
+}
+
+async function tgLoad(){const [s,b]=await Promise.all([api('/api/admin/telegram-calculator').catch(e=>({error:e.message})),api('/api/admin/telegram-calculator/ip-access').catch(e=>({error:e.message}))]);S.tgStatus=s;S.tgIpStatus=b}
 
 
 async function hpLoad(){try{S.hpStatus=await api('/api/admin/telegram-holiday')}catch(e){S.hpStatus={error:e.message}}}
@@ -1276,9 +1289,13 @@ case 'retry-bookmarks':{
  case 'hp-refresh':await hpLoad();adminRender();break;
  case 'hp-stop':if(confirm('停用独立节假日机器人？')){S.hpStatus=await api('/api/admin/telegram-holiday',{method:'DELETE'});adminRender();toast('已停用')}break;
  case 'hp-bind':case 'hp-test':case 'hp-unbind':case 'hp-region':{let action=el.dataset.action.slice(3),group=$('#hpGroup')?.value,region=$('#hpRegion')?.value;if(action==='bind'&&!group)return toast('请选择群组');if(action==='unbind'&&!confirm('解除群组绑定并停止定时推送？'))break;if(action==='test'&&!confirm('立即向已确认群组发送一条测试提醒？'))break;el.disabled=true;try{S.hpStatus=await api('/api/admin/telegram-holiday',{method:'POST',...jsonBody({action,group,region})});adminRender();toast(action==='test'?'测试消息已发送':'已保存')}finally{el.disabled=false}break;}
- case 'tg-connect':{const token=$('#tgToken')?.value.trim();if(!token)return toast('请输入 Token');el.disabled=true;try{S.tgStatus=await api('/api/admin/telegram-calculator',{method:'POST',...jsonBody({token})});adminRender();toast('机器人已启用')}finally{el.disabled=false}break;}
+ case 'tg-connect':{const token=$('#tgToken')?.value.trim();if(!token)return toast('请输入 Token');el.disabled=true;try{S.tgStatus=await api('/api/admin/telegram-calculator',{method:'POST',...jsonBody({token})});await tgLoad();adminRender();toast('机器人已启用')}finally{el.disabled=false}break;}
  case 'tg-refresh':await tgLoad();adminRender();break;
- case 'tg-stop':if(confirm('停用机器人并清除计算会话？')){S.tgStatus=await api('/api/admin/telegram-calculator',{method:'DELETE'});adminRender();toast('已停用')}break;
+ case 'tgip-refresh':await tgLoad();adminRender();break;
+ case 'tgip-copy':await navigator.clipboard.writeText($('#tgIpPairCode')?.value||'');toast('配对命令已复制');break;
+ case 'tgip-pair':if(!S.tgIpStatus?.ownerBound||confirm('重新绑定将解除原 IP 管理员权限，继续？')){S.tgIpStatus=await api('/api/admin/telegram-calculator/ip-access',{method:'POST',...jsonBody({action:'pair'})});adminRender();toast('配对命令已生成')}break;
+ case 'tgip-disable':if(confirm('解除 IP 管理员绑定？现有白名单和计算功能不受影响。')){S.tgIpStatus=await api('/api/admin/telegram-calculator/ip-access',{method:'DELETE'});adminRender();toast('已解除绑定')}break;
+ case 'tg-stop':if(confirm('停用机器人并清除计算会话？')){S.tgStatus=await api('/api/admin/telegram-calculator',{method:'DELETE'});S.tgIpStatus={configured:false};adminRender();toast('已停用')}break;
  case 'tab':{
   S.tab=id;S.edit=null;
   if(location.pathname==='/admin')history.replaceState(null,'',id==='dashboard'?'/admin':'/admin?tab='+encodeURIComponent(id));
