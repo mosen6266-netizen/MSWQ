@@ -1436,16 +1436,49 @@ async function ipPolicyForWrite(env){
  return {obj,data};
 }
 function ipNextTime(previous){return new Date(Math.max(Date.now(),(Date.parse(previous)||0)+1)).toISOString()}
-async function ipBotAdd(env,ip){
+function ipBotExtract(text){
+ const result=new Set(),source=String(text||'');
+ for(const match of source.matchAll(/[0-9a-fA-F:.]+/g)){
+  let raw=match[0],start=match.index,end=start+raw.length;
+  if(/[A-Za-z0-9_]/.test(source[end]||'')||source[end]==='%'||/^\/\d{1,3}(?!\d)/.test(source.slice(end)))continue;
+  if(/[A-Za-z0-9_]/.test(source[start-1]||'')&&!raw.startsWith(':'))continue;
+  raw=raw.replace(/\.+$/,'');
+  let ip=normalizedClientIP(raw);
+  if(!ip&&raw.startsWith(':'))ip=normalizedClientIP(raw.slice(1));
+  if(!ip){
+   const port=/^(\d+\.\d+\.\d+\.\d+):(\d{1,5})$/.exec(raw.replace(/^:/,''));
+   if(port&&Number(port[2])<=65535)ip=normalizedClientIP(port[1]);
+  }
+  if(ip)result.add(ip);
+ }
+ return [...result];
+}
+async function ipBotAddMany(env,requested){
  for(let attempt=0;attempt<5;attempt++){
-  const {obj,data}=await ipPolicyForWrite(env),ips=[...new Set(data.ips.map(normalizedClientIP))];
-  if(ips.includes(ip))return 'duplicate';
-  if(ips.length>=300)return 'full';
-  ips.push(ip);
+  const {obj,data}=await ipPolicyForWrite(env),ips=[...new Set(data.ips.map(normalizedClientIP))],added=[],duplicate=[],full=[];
+  for(const ip of requested){
+   if(ips.includes(ip))duplicate.push(ip);
+   else if(ips.length>=300)full.push(ip);
+   else{ips.push(ip);added.push(ip)}
+  }
+  if(!added.length)return {added,duplicate,full};
   const saved=await env.FILES.put(IP_ACCESS_KEY,JSON.stringify({...data,ips,updatedAt:ipNextTime(data.updatedAt)}),{httpMetadata:{contentType:'application/json'},onlyIf:ipConditional(obj)});
-  if(saved)return 'added';
+  if(saved)return {added,duplicate,full};
  }
  throw Error('白名单正在更新，请重试');
+}
+async function ipBotReport(send,result){
+ const lines=[];
+ for(const [key,title] of [['added','✅ 已添加至 IP 白名单：'],['duplicate','ℹ️ IP 已在白名单中：'],['full','❌ 白名单已满，未添加：']]){
+  if(!result[key].length)continue;
+  lines.push(title,...result[key]);
+ }
+ let part='';
+ for(const line of lines){
+  if(part.length+line.length+1>3500){await send(part);part=''}
+  part+=(part?'\n':'')+line;
+ }
+ if(part)await send(part);
 }
 async function ipBotStatus(c){
  if(!c||c.disabled)return {ok:true,configured:false};
@@ -1504,14 +1537,14 @@ async function ipBotWebhook(req,env){
    if(!pair||c.expires<=Date.now()||!await sameSecret(pair[1],c.pairCode))return new Response('OK');
    const next={...c,ownerId:owner,pairCode:'',expires:0};
    if(!await ipBotWrite(env,obj,next))return new Response('Retry',{status:500});
-   await send('✅ 管理员绑定成功。以后直接发送 IPv4 或 IPv6 地址即可添加白名单。');
+   await send('✅ 管理员绑定成功。以后发送任意含 IPv4 或 IPv6 地址的文字即可自动识别并添加白名单。');
    return new Response('OK');
   }
   if(c.ownerId!==owner)return new Response('OK');
-  const ip=normalizedClientIP(msg);
-  if(!ip){await send('请直接发送一个有效的 IPv4 或 IPv6 地址。仅支持单个精确 IP。');return new Response('OK')}
-  const result=await ipBotAdd(env,ip);
-  await send(result==='added'?'✅ 已添加至 IP 白名单：\n'+ip:result==='duplicate'?'ℹ️ IP 已在白名单中：\n'+ip:'❌ 白名单已达到 300 个 IP 的上限，请在后台管理。');
+  const ips=ipBotExtract(msg);
+  if(!ips.length){await send('未检测到有效的 IPv4 或 IPv6 地址。可以直接发送 IP，或发送包含 IP 的整段文字。');return new Response('OK')}
+  const result=await ipBotAddMany(env,ips);
+  await ipBotReport(send,result);
   return new Response('OK');
  }catch{return new Response('Retry',{status:500})}
 }
