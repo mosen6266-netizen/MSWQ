@@ -1002,13 +1002,29 @@ function iconsHtml(){
      '<button class="btn sm danger" data-action="delete-icon" data-id="'+a.id+'">删除</button></div></div>').join('')+'</div>':
     '<div class="empty">图标库还没有图片，上传新图片或者主动从文件素材复制一张。</div>');
 }
+function ipBotPanel(){
+ const b=S.ipBotStatus||{};
+ let body='<p class="small muted">使用独立 Telegram 机器人，绑定管理员后，私聊发送单个 IPv4 或 IPv6 即可添加。群聊及其他账号均无权限。</p>';
+ if(b.error)body+='<div class="notice">'+esc(b.error)+'</div>';
+ if(!b.configured){
+  body+='<div class="field"><label>Telegram Bot Token（请使用独立机器人）</label><input id="ipBotToken" type="password" autocomplete="off" placeholder="在 BotFather 创建机器人后填写 Token"></div><button class="btn green" data-action="ipbot-connect">连接机器人</button>';
+ }else{
+  body+='<div class="notice"><strong>@'+esc(b.username||'')+'</strong> · '+(b.active===true?'Webhook 已连接':b.active===false?'Webhook 未连接':'连接状态暂未确认')+' · '+(b.ownerBound?'管理员已绑定':'等待管理员绑定')+'</div>';
+  if(!b.ownerBound&&b.pairCode){
+   body+='<div class="field"><label>打开机器人私聊并发送以下一次性配对命令（10 分钟内有效）</label><input id="ipBotPair" readonly value="/bind '+esc(b.pairCode)+'"><div class="flex"><button class="btn sm" data-action="ipbot-copy">复制配对命令</button><a class="btn sm" target="_blank" rel="noopener noreferrer" href="https://t.me/'+esc(b.username||'')+'">打开机器人</a></div></div>';
+  }
+  body+='<div class="flex" style="flex-wrap:wrap;gap:8px;margin-top:12px"><button class="btn" data-action="ipbot-refresh">刷新状态及白名单</button><button class="btn" data-action="ipbot-pair">'+(b.ownerBound?'重新绑定管理员':'生成新配对码')+'</button><button class="btn danger" data-action="ipbot-stop">停用机器人</button></div>';
+ }
+ return row('IP 白名单 Telegram 机器人','独立配置，不影响其他机器人。',body);
+}
+
 function ipAccessHtml(){
  const data=S.ipAccess||{},ips=data.ips||[];
  return row('前端网站 IP 白名单','只有已添加 IP 能访问 MSWQ 前端及本站独立 HTML 工具，其他访问统一返回 403。',
   '<div class="notice"><strong>当前访问 IP：</strong><code>'+esc(data.currentIp||'无法识别')+'</code> '+
   '<button class="btn sm green" data-action="allow-my-ip" '+(!data.currentIp||ips.includes(data.currentIp)?'disabled':'')+'>＋ 将当前 IP 加入</button></div>'+
   '<div class="notice" style="margin-top:12px">白名单现有 '+ips.length+' 个 IP。'+(!ips.length?'当前尚无获准 IP，所有前端访问都会被拒绝。':'保存后立即生效，请先保留自己的 IP。')+
-  ' 后台入口不受限制。当前后台为免密码模式，建议配置管理员登录验证。</div>'+
+  ' 后台入口不受前台 IP 白名单限制，仍须管理员登录验证。</div>'+
   '<div class="subgroup-add-row"><input id="allowedIpEntry" placeholder="输入 IPv4 或 IPv6，例如 203.0.113.10" spellcheck="false" autocomplete="off">'+
   '<button class="btn green" data-action="allow-ip">＋ 添加允许的 IP</button></div>'+
   '<div class="ip-allow-list">'+(ips.length?ips.map((ip,i)=>
@@ -1016,7 +1032,7 @@ function ipAccessHtml(){
    (ip===data.currentIp?'<span class="muted small">当前 IP</span>':'')+
    '<button class="btn sm danger" data-action="remove-ip" data-id="'+esc(ip)+'">移除</button></div>').join(''):
    '<div class="empty">目前没有允许访问的 IP，请先加入你的当前 IP。</div>')+'</div>')+
-  row('规则说明','仅允许精确 IP；IPv4 和 IPv6 都支持。IP 改变时需要重新加入。',
+  ipBotPanel()+row('规则说明','仅允许精确 IP；IPv4 和 IPv6 都支持。IP 改变时需要重新加入。',
    '<p class="small muted">拦截范围包括首页、内容页、DOCX 前端、公开 API、公开附件及独立 HTML 文件服务。后台与管理 API 可以继续使用。</p>');
 }
 function assetsHtml(){
@@ -1137,7 +1153,7 @@ document.addEventListener('mswq-html-replaced',e=>{
  void loadAssets(true).catch(err=>console.warn('HTML metadata refresh:',err.message));
 });
 async function loadIcons(force=false){return loadMediaList('icons',force)}
-async function loadIpAccess(){const x=await api('/api/admin/ip-access');S.ipAccess=x}
+async function loadIpAccess(){const [x,b]=await Promise.all([api('/api/admin/ip-access'),api('/api/admin/ip-access-bot').catch(e=>({error:e.message}))]);S.ipAccess=x;S.ipBotStatus=b}
 async function reorderCategory(source,target,step=0){
  const order=orderedCategoryIds(S.settings),from=order.indexOf(source);
  const to=target?order.indexOf(target):from+step;
@@ -1524,6 +1540,11 @@ case 'retry-bookmarks':{
    closeModal();await loadIcons(true);adminRender();toast('已复制到独立图标库，原文件素材未修改');
   }finally{el.disabled=false;}
   break;
+ case 'ipbot-connect':{const token=$('#ipBotToken')?.value.trim();if(!token)return toast('请输入独立机器人 Token');el.disabled=true;try{S.ipBotStatus=await api('/api/admin/ip-access-bot',{method:'POST',...jsonBody({action:'connect',token})});adminRender();toast('已连接，请完成管理员绑定')}finally{el.disabled=false}break;}
+ case 'ipbot-copy':await navigator.clipboard.writeText($('#ipBotPair')?.value||'');toast('配对命令已复制');break;
+ case 'ipbot-refresh':await loadIpAccess();adminRender();break;
+ case 'ipbot-pair':if(confirm('生成新配对码将解除当前 Telegram 管理员绑定，继续？')){S.ipBotStatus=await api('/api/admin/ip-access-bot',{method:'POST',...jsonBody({action:'pair'})});adminRender();toast('配对码已更新')}break;
+ case 'ipbot-stop':if(confirm('停用 IP 白名单机器人？现有白名单不会改变。')){S.ipBotStatus=await api('/api/admin/ip-access-bot',{method:'DELETE'});adminRender();toast('机器人已停用')}break;
  case 'allow-my-ip':
   if(S.ipAccess.currentIp)await saveAllowedIps([...(S.ipAccess.ips||[]),S.ipAccess.currentIp]);
   break;
@@ -1624,8 +1645,8 @@ async function uploadIcons(){
  await loadIcons(true);adminRender();toast('图标库新增 '+count+' 张图片，文件素材未改变');
 }
 async function saveAllowedIps(ips){
- const next=await api('/api/admin/ip-access',{method:'PUT',...jsonBody({ips})});
- S.ipAccess=next;adminRender();toast('IP 白名单已生效');
+ try{const next=await api('/api/admin/ip-access',{method:'PUT',...jsonBody({ips,expectedUpdatedAt:S.ipAccess.updatedAt||''})});S.ipAccess=next;adminRender();toast('IP 白名单已生效')}
+ catch(e){if(e.message.includes('白名单已更新')){await loadIpAccess();adminRender();toast('白名单已被更新，请重新操作')}else throw e}
 }
 async function uploadAssets(){
  const input=$('#assetUpload'),files=[...(input?.files||[])];
