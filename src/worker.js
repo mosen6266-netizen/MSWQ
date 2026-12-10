@@ -640,6 +640,7 @@ async function handler(req,env){
  if(p===TG_HOOK)return tgWebhook(req,env);
  if(p===HP_HOOK)return hpWebhook(req,env);
  if(p===MM_HOOK)return mmWebhook(req,env);
+ if(p===IP_BOT_HOOK)return ipBotWebhook(req,env);
  if(p===MM_CB)return mmOAuthCallback(req,env);
  // Admin APIs remain reachable so administrators can safely change access IPs.
  if(protectedPublicPath(p)){
@@ -825,6 +826,7 @@ async function handler(req,env){
  }
 
 
+ if(p===IP_BOT_API)return ipBotAdmin(req,env);
  if(method==='GET'&&p==='/api/admin/ip-access'){
   const policy=await siteIpList(env);
   return out({ok:true,...policy,currentIp:normalizedClientIP(req.headers.get('cf-connecting-ip'))||''});
@@ -838,8 +840,11 @@ async function handler(req,env){
    if(!ip)return fail('IP 格式无效：'+cleanString(raw,80),400);
    if(!ips.includes(ip))ips.push(ip);
   }
-  const updatedAt=iso();
-  await env.FILES.put(IP_ACCESS_KEY,JSON.stringify({ips,updatedAt}),{httpMetadata:{contentType:'application/json'}});
+  const {obj,data}=await ipPolicyForWrite(env);
+  if(typeof body.expectedUpdatedAt==='string'&&body.expectedUpdatedAt!==String(data.updatedAt||''))return fail('白名单已更新，请刷新后重试',409);
+  const updatedAt=ipNextTime(data.updatedAt);
+  const saved=await env.FILES.put(IP_ACCESS_KEY,JSON.stringify({...data,ips,updatedAt}),{httpMetadata:{contentType:'application/json'},onlyIf:ipConditional(obj)});
+  if(!saved)return fail('白名单已更新，请刷新后重试',409);
   return out({ok:true,ips,updatedAt,currentIp:normalizedClientIP(req.headers.get('cf-connecting-ip'))||''});
  }
  if(method==='GET'&&p==='/api/admin/icons'){
@@ -1410,6 +1415,106 @@ export default {async scheduled(controller,env){await hpScheduled(controller,env
  }
 }};
 
+
+
+/* IP allowlist Telegram bot: private owner-only messages, separate encrypted config. */
+const IP_BOT_HOOK='/api/ip-access-bot/webhook',IP_BOT_API='/api/admin/ip-access-bot',IP_BOT_KEY='mswq-private/ip-access-bot-v1';
+const ipBotRandom=()=>crypto.randomUUID().replace(/-/g,'');
+async function ipBotRead(env){
+ const obj=await env.FILES.get(IP_BOT_KEY);
+ return obj?{obj,config:await mmUnseal(env,await obj.text())}:{obj:null,config:null};
+}
+function ipConditional(obj){return obj?{etagMatches:obj.etag}:{etagDoesNotMatch:'*'}}
+async function ipBotWrite(env,obj,config){
+ return env.FILES.put(IP_BOT_KEY,await tgSeal(env,config),{onlyIf:ipConditional(obj),httpMetadata:{contentType:'text/plain'}});
+}
+async function ipPolicyForWrite(env){
+ const obj=await env.FILES.get(IP_ACCESS_KEY);
+ if(!obj)return {obj,data:{ips:[],updatedAt:''}};
+ let data;try{data=JSON.parse(await obj.text())}catch{throw Error('IP 白名单数据异常，未修改')};
+ if(!Array.isArray(data?.ips)||data.ips.length>300||data.ips.some(x=>typeof x!=='string'||!normalizedClientIP(x)))throw Error('IP 白名单数据异常，未修改');
+ return {obj,data};
+}
+function ipNextTime(previous){return new Date(Math.max(Date.now(),(Date.parse(previous)||0)+1)).toISOString()}
+async function ipBotAdd(env,ip){
+ for(let attempt=0;attempt<5;attempt++){
+  const {obj,data}=await ipPolicyForWrite(env),ips=[...new Set(data.ips.map(normalizedClientIP))];
+  if(ips.includes(ip))return 'duplicate';
+  if(ips.length>=300)return 'full';
+  ips.push(ip);
+  const saved=await env.FILES.put(IP_ACCESS_KEY,JSON.stringify({...data,ips,updatedAt:ipNextTime(data.updatedAt)}),{httpMetadata:{contentType:'application/json'},onlyIf:ipConditional(obj)});
+  if(saved)return 'added';
+ }
+ throw Error('白名单正在更新，请重试');
+}
+async function ipBotStatus(c){
+ if(!c||c.disabled)return {ok:true,configured:false};
+ let active=null;try{active=(await tgApi(c.token,'getWebhookInfo')).url===c.url}catch{}
+ return {ok:true,configured:true,active,username:c.username,ownerBound:!!c.ownerId,pairCode:!c.ownerId&&c.expires>Date.now()?c.pairCode:'',pairExpires:c.expires||0};
+}
+async function ipBotAdmin(req,env){
+ if(!await sessionValid(req,env))return fail('请先登录管理后台',401);
+ try{
+  const {obj,config:c}=await ipBotRead(env);
+  if(req.method==='GET')return out(await ipBotStatus(c));
+  if(req.method==='POST'){
+   const b=await parse(req,3000);
+   if(b.action==='pair'){
+    if(!c||c.disabled)return fail('请先连接机器人',409);
+    const next={...c,ownerId:'',pairCode:ipBotRandom(),expires:Date.now()+10*60000};
+    if(!await ipBotWrite(env,obj,next))return fail('配置已更新，请刷新后重试',409);
+    return out(await ipBotStatus(next));
+   }
+   if(b.action!=='connect')return fail('操作不支持',400);
+   if(c&&!c.disabled)return fail('请先停用当前机器人',409);
+   const token=String(b.token||'').trim();
+   if(!/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(token))return fail('Token 格式不正确');
+   const user=await tgApi(token,'getMe'),hook=await tgApi(token,'getWebhookInfo'),url=new URL(IP_BOT_HOOK,req.url).href;
+   if(!user.is_bot||!user.username)return fail('机器人信息不合法');
+   if(hook.url&&hook.url!==url)return fail('此机器人已用于其他服务，请使用独立的新机器人',409);
+   const next={token,url,username:user.username,secret:ipBotRandom()+ipBotRandom(),ownerId:'',pairCode:ipBotRandom(),expires:Date.now()+10*60000};
+   const saved=await ipBotWrite(env,obj,next);
+   if(!saved)return fail('配置已更新，请刷新后重试',409);
+   try{await tgApi(token,'setWebhook',{url,secret_token:next.secret,allowed_updates:['message'],max_connections:1,drop_pending_updates:!hook.url})}
+   catch(e){await ipBotWrite(env,saved,{disabled:true});throw e}
+   return out(await ipBotStatus(next));
+  }
+  if(req.method==='DELETE'){
+   if(c&&!c.disabled){
+    if(!await ipBotWrite(env,obj,{disabled:true}))return fail('配置已更新，请刷新后重试',409);
+    try{const h=await tgApi(c.token,'getWebhookInfo');if(h.url===c.url)await tgApi(c.token,'deleteWebhook')}catch{}
+   }
+   return out({ok:true,configured:false});
+  }
+  return fail('方法不支持',405);
+ }catch(e){return fail(String(e.message).startsWith('Telegram')?e.message:'IP 机器人配置失败，请检查配置',502)}
+}
+async function ipBotWebhook(req,env){
+ if(req.method!=='POST')return new Response('Not found',{status:404});
+ const secret=req.headers.get('X-Telegram-Bot-Api-Secret-Token');
+ if(!secret||secret.length!==64)return new Response('Unauthorized',{status:401});
+ try{
+  const {obj,config:c}=await ipBotRead(env);
+  if(!c||c.disabled||!await sameSecret(secret,c.secret))return new Response('Unauthorized',{status:401});
+  const u=await parse(req,100000),m=u.message;
+  if(!m||m.chat?.type!=='private'||m.from?.is_bot||!Number.isSafeInteger(m.from?.id)||m.from.id<=0||m.chat.id!==m.from.id||typeof m.text!=='string')return new Response('OK');
+  const owner=String(m.from.id),msg=m.text.trim(),send=text=>tgApi(c.token,'sendMessage',{chat_id:m.chat.id,text});
+  if(!c.ownerId){
+   const pair=/^\/bind ([a-f0-9]{32})$/.exec(msg);
+   if(!pair||c.expires<=Date.now()||!await sameSecret(pair[1],c.pairCode))return new Response('OK');
+   const next={...c,ownerId:owner,pairCode:'',expires:0};
+   if(!await ipBotWrite(env,obj,next))return new Response('Retry',{status:500});
+   await send('✅ 管理员绑定成功。以后直接发送 IPv4 或 IPv6 地址即可添加白名单。');
+   return new Response('OK');
+  }
+  if(c.ownerId!==owner)return new Response('OK');
+  const ip=normalizedClientIP(msg);
+  if(!ip){await send('请直接发送一个有效的 IPv4 或 IPv6 地址。仅支持单个精确 IP。');return new Response('OK')}
+  const result=await ipBotAdd(env,ip);
+  await send(result==='added'?'✅ 已添加至 IP 白名单：\n'+ip:result==='duplicate'?'ℹ️ IP 已在白名单中：\n'+ip:'❌ 白名单已达到 300 个 IP 的上限，请在后台管理。');
+  return new Response('OK');
+ }catch{return new Response('Retry',{status:500})}
+}
 
 /* MSWQ calculator bot; separate tables, authenticated configuration, private chats only. */
 const TG_LABELS=['💰 工资计算器','📊 百分比计算器','🇺🇸 美国工作日','🇩🇪 德国工作日','📅 节假日提醒'];
