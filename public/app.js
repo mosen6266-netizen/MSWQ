@@ -1004,7 +1004,7 @@ function iconsHtml(){
 }
 function ipBotPanel(){
  const b=S.ipBotStatus||{};
- let body='<p class="small muted">使用独立 Telegram 机器人，绑定管理员后，私聊发送单个 IPv4 或 IPv6 即可添加。群聊及其他账号均无权限。</p>';
+ let body='<p class="small muted">使用独立 Telegram 机器人，绑定管理员后，私聊发送任意包含 IPv4 或 IPv6 的文字即可自动识别并批量添加，重复 IP 自动忽略。群聊及其他账号均无权限。</p>';
  if(b.error)body+='<div class="notice">'+esc(b.error)+'</div>';
  if(!b.configured){
   body+='<div class="field"><label>Telegram Bot Token（请使用独立机器人）</label><input id="ipBotToken" type="password" autocomplete="off" placeholder="在 BotFather 创建机器人后填写 Token"></div><button class="btn green" data-action="ipbot-connect">连接机器人</button>';
