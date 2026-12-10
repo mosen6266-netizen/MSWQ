@@ -900,6 +900,7 @@ async function handler(req,env){
 
  if(method==='GET'&&p==='/api/admin/backup/export')return mswqFullBackupResponse(env);
  if(method==='GET'&&p==='/api/admin/backup/inventory')return mswqBackupInventoryResponse(env);
+ if(p===TG_IP_API)return tgIpAdmin(req,env);
  if(p==='/api/admin/telegram-calculator')return tgAdmin(req,env);
  if(p==='/api/admin/telegram-holiday')return hpAdmin(req,env);
  if(p===MM_API)return mmAdmin(req,env);
@@ -1550,8 +1551,70 @@ async function ipBotWebhook(req,env){
 }
 
 /* MSWQ calculator bot; separate tables, authenticated configuration, private chats only. */
-const TG_LABELS=['💰 工资计算器','📊 百分比计算器','🇺🇸 美国工作日','🇩🇪 德国工作日','📅 节假日提醒'];
-const TG_MENU={keyboard:[[TG_LABELS[0],TG_LABELS[1]],[TG_LABELS[2],TG_LABELS[3]],[TG_LABELS[4]]],resize_keyboard:true,is_persistent:true,one_time_keyboard:false};
+
+/* Calculator IP authorization: no extra bot token, owner bound to current bot identity. */
+const TG_IP_API='/api/admin/telegram-calculator/ip-access',TG_IP_KEY='mswq-private/calculator-ip-owner-v1';
+async function tgIpRead(env,c){
+ const tag=base64url(await digest('calculator-ip-v1\0'+c.secret));
+ const obj=await env.FILES.get(TG_IP_KEY);
+ const data=obj?await mmUnseal(env,await obj.text()):null;
+ return {obj,tag,data:data?.tag===tag?data:null};
+}
+async function tgIpWrite(env,state,data){
+ return env.FILES.put(TG_IP_KEY,await tgSeal(env,{...data,tag:state.tag}),{onlyIf:ipConditional(state.obj),httpMetadata:{contentType:'text/plain'}});
+}
+function tgIpStatus(c,data){
+ return {ok:true,configured:!!c,username:c?.username||'',ownerBound:!!data?.ownerId,pairCode:!data?.ownerId&&data?.expires>Date.now()?data.pairCode:'',pairExpires:data?.expires||0};
+}
+async function tgIpAdmin(req,env){
+ if(!await sessionValid(req,env))return fail('请先登录管理后台',401);
+ try{
+  await tgTables(env);
+  const c=await tgOpen(env);
+  if(!c)return req.method==='GET'?out(tgIpStatus(null,null)):fail('请先启用 Telegram 计算助手',409);
+  const state=await tgIpRead(env,c);
+  if(req.method==='GET')return out(tgIpStatus(c,state.data));
+  if(req.method==='POST'){
+   const body=await parse(req,1000);
+   if(body.action!=='pair')return fail('操作不支持');
+   const next={ownerId:'',pairCode:ipBotRandom(),expires:Date.now()+600000};
+   if(!await tgIpWrite(env,state,next))return fail('配置已更新，请刷新后重试',409);
+   return out(tgIpStatus(c,next));
+  }
+  if(req.method==='DELETE'){
+   if(!await tgIpWrite(env,state,{ownerId:'',pairCode:'',expires:0}))return fail('配置已更新，请刷新后重试',409);
+   return out(tgIpStatus(c,null));
+  }
+  return fail('方法不支持',405);
+ }catch{return fail('IP 功能配置失败，请稍后重试',502)}
+}
+async function tgIpHandle(env,c,m,s,save,send,t){
+ const pair=/^\/ipbind(?:@\w+)?(?:\s|$)/i.test(t),button=t===TG_LABELS[5];
+ if(!pair&&!button&&(s.mode!=='ip-access'||TG_LABELS.includes(t)))return false;
+ if(m?.chat?.type!=='private'||m.from?.is_bot||!Number.isSafeInteger(m.from?.id)||m.from.id<=0||m.chat.id!==m.from.id)return true;
+ const state=await tgIpRead(env,c),data=state.data,owner=String(m.from.id);
+ if(pair){
+  const code=/^\/ipbind(?:@\w+)? ([a-f0-9]{32})$/i.exec(t)?.[1];
+  if(!code||!data||data.ownerId||data.expires<=Date.now()||!await sameSecret(code.toLowerCase(),data.pairCode)){
+   await send('配对命令无效或已过期。请在 MSWQ 后台生成新配对命令。');return true;
+  }
+  if(!await tgIpWrite(env,state,{ownerId:owner,pairCode:'',expires:0}))throw Error('配置已更新，请重试');
+  s.mode='ip-access';await save();await send('✅ IP 白名单管理员绑定成功。\n现在发送任意含 IP 的文字即可自动添加。');return true;
+ }
+ if(!data?.ownerId||data.ownerId!==owner){
+  if(s.mode==='ip-access'){s.mode='';await save()}
+  await send('🔒 IP 白名单仅限已绑定的管理员使用。请在 MSWQ 后台完成配对。');return true;
+ }
+ if(button){
+  s.mode='ip-access';await save();await send('🛡 IP 白名单\n发送包含 IPv4 或 IPv6 的任意文字，即可自动识别并添加。支持多个 IP，重复地址自动忽略。\n点击其他功能按钮即可退出。');return true;
+ }
+ const ips=ipBotExtract(t);
+ if(!ips.length){await send('未检测到有效 IP。请发送包含 IPv4 或 IPv6 的文字。');return true}
+ await ipBotReport(send,await ipBotAddMany(env,ips));return true;
+}
+
+const TG_LABELS=['💰 工资计算器','📊 百分比计算器','🇺🇸 美国工作日','🇩🇪 德国工作日','📅 节假日提醒','🛡 IP 白名单'];
+const TG_MENU={keyboard:[[TG_LABELS[0],TG_LABELS[1]],[TG_LABELS[2],TG_LABELS[3]],[TG_LABELS[4],TG_LABELS[5]]],resize_keyboard:true,is_persistent:true,one_time_keyboard:false};
 const TG_REG={ALL:'全国通用',BW:'巴登-符腾堡',BY:'巴伐利亚',BE:'柏林',BB:'勃兰登堡',HB:'不来梅',HH:'汉堡',HE:'黑森',MV:'梅克伦堡-前波美拉尼亚',NI:'下萨克森',NW:'北莱茵-威斯特法伦',RP:'莱茵兰-普法尔茨',SL:'萨尔',SN:'萨克森',ST:'萨克森-安哈尔特',SH:'石勒苏益格-荷尔斯泰因',TH:'图林根',BYM:'巴伐利亚（圣母升天节地区）',BYA:'奥格斯堡市',SNC:'萨克森（基督圣体节地区）',THC:'图林根（基督圣体节地区）'};
 const TG_DAY=86400000,tgDate=(y,m,d)=>new Date(Date.UTC(y,m-1,d)),tgIso=d=>d.toISOString().slice(0,10),tgAdd=(d,n)=>new Date(+d+n*TG_DAY),tgWd=d=>d.getUTCDay();
 const tgNth=(y,m,w,n)=>{let d=tgDate(y,m,1);return tgAdd(d,(w-tgWd(d)+7)%7+7*(n-1))};
@@ -1618,6 +1681,7 @@ async function tgUpdate(env,c,u){let m=u.message,q=u.callback_query,chat=m?.chat
 let save=()=>env.DB.prepare('INSERT INTO mswq_tg_sessions(chat_id,data) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET data=excluded.data').bind(id,JSON.stringify(s)).run(),send=(text,markup=TG_MENU)=>tgApi(c.token,'sendMessage',{chat_id:id,text,reply_markup:markup});
 if(q){await tgApi(c.token,'answerCallbackQuery',{callback_query_id:q.id});if(['pct:restart','pct:end'].includes(q.data)){if(!['percent','percent2'].includes(s.mode))return;delete s.base;s.mode=q.data==='pct:restart'?'percent':'';await save();return send(q.data==='pct:restart'?'🔄 已重新开始，请输入新的基数，例如 10,000。':'⏹ 已结束百分比计算。请选择下方功能。',q.data==='pct:restart'?TG_PERCENT_BUTTONS:TG_MENU)}let r=q.data?.slice(3);if(q.data==='de:choose'&&s.mode==='de'){return send('请选择德国适用地区：',tgRegionMenu())}if(q.data?.startsWith('de:')&&Object.hasOwn(TG_REG,r)&&s.mode==='de'){s.region=r;await save();return send('已选择：'+TG_REG[r]+'\n\n'+(s.workDate?tgWorkCountPrompt(s,'DE'):tgPrompt('DE',r)),s.workDate?TG_MENU:TG_DE_PICK)}return}
 let t=(m?.text||'').trim();if(!t)return;if(/^\/(start|menu|cancel)(?:@\w+)?(?:\s|$)/.test(t)){s.mode='';if(/^\/cancel(?:@\w+)?(?:\s|$)/.test(t))delete s.base;await save();return send('👋 欢迎使用智能计算助手！\n请选择下方功能。日期按纽约或柏林当地时间计算。')}
+if(await tgIpHandle(env,c,m,s,save,send,t))return;
 let i=TG_LABELS.indexOf(t);if(i>=0){s.mode=['salary','percent','us','de','holiday'][i];if(i===1)delete s.base;if(i===2||i===3)delete s.workDate;await save();if(i===0)return send('💰 工资计算器\n请输入金额，例如 10,000\n公式：金额 × 0.9 × 0.04 + 1,500');if(i===1)return send('📊 百分比计算器\n请先发送一条消息，输入需要计算的基数，例如 10,000。',TG_PERCENT_BUTTONS);if(i===2)return send(tgPrompt('US'));if(i===3)return send(tgPrompt('DE',s.region||'ALL'),TG_DE_PICK);return send('📅 最近节假日提醒\n\n'+tgUpcoming('US','ALL')+'\n\n'+tgUpcoming('DE',s.region||'ALL'))}
 try{if(s.mode==='salary')return send('💰 工资计算结果\n计算结果：'+tgSalary(t)+'\n\n可继续输入金额。');
 if(['percent','percent2'].includes(s.mode)){let r=tgPctInput(s,t);await save();return send(r.text,r.markup)}
