@@ -612,10 +612,10 @@ function adminRender(){
  root.querySelector('.admin-layout').dataset.activeTab=S.tab;
 }
 
-function tgPanel(){let s=S.tgStatus||{},desc=s.error?'状态查询失败：'+s.error:s.active?'已连接 · @'+s.username:s.configured?'已保存，Webhook 未连接':'尚未绑定机器人';return row('Telegram 计算助手','单独管理，不影响现有机器人。Token 仅在服务端加密保存。','<div class="notice">'+esc(desc)+'</div><div class="field" style="margin-top:18px"><label>机器人 Token</label><input id="tgToken" type="password" autocomplete="new-password" placeholder="粘贴 BotFather 提供的 Token"></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="tg-connect">保存并启用</button><button class="btn" data-action="tg-refresh">刷新状态</button>'+(s.configured?'<button class="btn" data-action="tg-stop">停用机器人</button>':'')+(s.active&&/^[A-Za-z0-9_]+$/.test(s.username||'')?'<a class="btn" target="_blank" rel="noopener" href="https://t.me/'+esc(s.username)+'">打开机器人 ↗</a>':'')+'</div>')+row('固定底部菜单','私聊发送 /start 即可使用','<div class="flex" style="flex-wrap:wrap"><span class="btn">💰 工资计算器</span><span class="btn">📊 百分比计算器</span><span class="btn">🇺🇸 美国工作日</span><span class="btn">🇩🇪 德国工作日</span><span class="btn">📅 节假日提醒</span><span class="btn">🛡 IP 白名单</span></div><p class="muted small">自动使用纽约 / 柏林日期；德国支持全国及州级假日。仅管理员可配置。</p>')+tgIpPanel()}
+function tgPanel(){let s=S.tgStatus||{},desc=s.error?'状态查询失败：'+s.error:s.active?'已连接 · @'+s.username:s.configured?'已保存，Webhook 未连接':'尚未绑定机器人';return row('Telegram 计算助手','单独管理，不影响现有机器人。Token 仅在服务端加密保存。','<div class="notice">'+esc(desc)+'</div><div class="field" style="margin-top:18px"><label>机器人 Token</label><input id="tgToken" type="password" autocomplete="new-password" placeholder="粘贴 BotFather 提供的 Token"></div><div class="flex" style="flex-wrap:wrap"><button class="btn green" data-action="tg-connect">保存并启用</button><button class="btn" data-action="tg-refresh">刷新状态</button>'+(s.configured?'<button class="btn" data-action="tg-stop">停用机器人</button>':'')+(s.active&&/^[A-Za-z0-9_]+$/.test(s.username||'')?'<a class="btn" target="_blank" rel="noopener" href="https://t.me/'+esc(s.username)+'">打开机器人 ↗</a>':'')+'</div>')+row('固定底部菜单','私聊发送 /start 即可使用','<div class="flex" style="flex-wrap:wrap"><span class="btn">💰 工资计算器</span><span class="btn">📊 百分比计算器</span><span class="btn">🇺🇸 美国工作日</span><span class="btn">🇩🇪 德国工作日</span><span class="btn">📅 节假日提醒</span><span class="btn">🛡 IP 白名单</span><span class="btn">🌐 网址收藏</span></div><p class="muted small">自动使用纽约 / 柏林日期；德国支持全国及州级假日。仅管理员可配置。</p>')+tgIpPanel()}
 function tgIpPanel(){
  const b=S.tgIpStatus||{};
- let body='<p class="muted small">使用上方现有计算助手，无需新 Token。仅绑定的 Telegram 管理员可使用 IP 白名单按钮。</p>';
+ let body='<p class="muted small">使用上方现有计算助手，无需新 Token。仅绑定的 Telegram 管理员可使用 IP 白名单和网址收藏按钮。</p>';
  if(b.error)body+='<div class="notice">'+esc(b.error)+'</div>';
  else if(!b.configured)body+='<div class="notice">请先启用上方计算助手。</div>';
  else{
@@ -623,7 +623,7 @@ function tgIpPanel(){
   if(!b.ownerBound&&b.pairCode)body+='<div class="field"><label>复制命令并私发给现有机器人（10 分钟有效）</label><input id="tgIpPairCode" readonly value="/ipbind '+esc(b.pairCode)+'"><button class="btn sm" data-action="tgip-copy">复制配对命令</button></div>';
   body+='<div class="flex" style="flex-wrap:wrap;gap:8px"><button class="btn green" data-action="tgip-pair">'+(b.ownerBound?'重新绑定管理员':'生成配对命令')+'</button><button class="btn" data-action="tgip-refresh">刷新绑定状态</button>'+(b.ownerBound?'<button class="btn danger" data-action="tgip-disable">解除 IP 管理员绑定</button>':'')+'</div>';
  }
- return row('IP 白名单权限','绑定后在 Telegram 计算助手中点击 IP 白名单即可发送任意包含 IP 的文字。',body);
+ return row('管理员权限','绑定后可使用 IP 白名单和网址收藏功能；网址收藏实时推送已保存的完整列表。',body);
 }
 
 async function tgLoad(){const [s,b]=await Promise.all([api('/api/admin/telegram-calculator').catch(e=>({error:e.message})),api('/api/admin/telegram-calculator/ip-access').catch(e=>({error:e.message}))]);S.tgStatus=s;S.tgIpStatus=b}
